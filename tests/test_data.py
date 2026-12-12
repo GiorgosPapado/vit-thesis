@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import scipy.io as sio
 
 from conftest import N_CHANNELS
@@ -88,3 +89,75 @@ def test_extract_int_is_strict():
     assert sess("/x/session_participant7.mat") is None  # no digits
     assert grp("/x/session1_participant7x_gesture1.mat") is None
     assert extract_label_from_filename("/x/session1_gesturefoo_gesture3.mat") == 3
+
+
+def _window(tmp_path, n_time, n_ch=2):
+    p = tmp_path / "participant1_gesture1_s1.mat"
+    sio.savemat(str(p), {"data_emg": np.arange(n_time * n_ch, dtype=float).reshape(n_time, n_ch)})
+    return str(p)
+
+
+def test_decimate_1_matches_legacy_truncation_exactly(tmp_path):
+    """decimate=1 (and the default) is the old pad/truncate/flatten; literal expected array."""
+    path = _window(tmp_path, 6)  # 6 rows of 2 values: 0..11
+    expected = np.array([[[0, 1, 2, 3], [4, 5, 6, 7]]], dtype=float)  # first 8 of 12 values, shape (1, 2, 4)
+    np.testing.assert_array_equal(load_sample(path, 6, (1, 2, 4)), expected)
+    np.testing.assert_array_equal(load_sample(path, 6, (1, 2, 4), decimate=1), expected)
+
+
+def test_decimate_fits_whole_5s_window_at_real_size(tmp_path):
+    from emg_gesture.data import VIT_IMAGE_SHAPE, image_input_report
+
+    n_time, n_ch, cap = 10240, 28, 3 * 224 * 224
+    data = np.zeros((n_time, n_ch))
+    data[-200:, 0] = 1.0  # step in the last ~0.1 s of the window
+    p = tmp_path / "participant1_gesture1_s1.mat"
+    sio.savemat(str(p), {"data_emg": data})
+    r = image_input_report(str(p), n_time, VIT_IMAGE_SHAPE, decimate=2, fs=2048)
+    assert r["input_values"] == 5120 * 28 == 143_360 <= cap
+    assert r["truncated"] is False and r["padded"] is True and r["time_covered"] == 1.0
+    assert r["decimate"] == 2 and r["effective_fs"] == 1024.0 and r["retained_time_samples"] == 5120
+    flat = load_sample(str(p), n_time, VIT_IMAGE_SHAPE, decimate=2).reshape(-1)
+    assert flat.size == cap and np.all(flat[143_360:] == 0)  # zero padding only after the content
+    assert flat[:143_360].reshape(5120, n_ch)[-50:, 0].mean() > 0.9  # the end of the window reaches the image
+    legacy = load_sample(str(p), n_time, VIT_IMAGE_SHAPE, decimate=1).reshape(-1, n_ch)
+    assert legacy[:, 0].max() == 0.0  # legacy truncation never sees the step
+    rl = image_input_report(str(p), n_time, VIT_IMAGE_SHAPE, decimate=1)
+    assert rl["truncated"] is True and rl["time_covered"] < 0.6 and rl["decimate"] == 1
+
+
+def test_decimate_antialiasing(tmp_path):
+    fs, n = 2048, 10240
+    t = np.arange(n) / fs
+    amps = {}
+    for f in (100, 700):
+        p = tmp_path / f"participant1_gesture1_s{f}.mat"
+        sio.savemat(str(p), {"data_emg": np.sin(2 * np.pi * f * t)[:, None]})
+        out = load_sample(str(p), n, (1, 5120, 1), decimate=2).reshape(-1)[1000:-1000]  # skip edge effects
+        amps[f] = np.sqrt(2) * out.std()
+    assert amps[100] >= 0.95
+    assert amps[700] <= 0.1  # >= 20 dB attenuation of the tone that would alias to 324 Hz
+
+
+def test_decimate_too_short_window_raises_clear_error(tmp_path):
+    with pytest.raises(ValueError, match="too short to decimate"):
+        load_sample(_window(tmp_path, 10), 10, (1, 4, 4), decimate=2)
+    with pytest.raises(ValueError, match="decimate must be"):
+        load_sample(_window(tmp_path, 100), 100, (1, 10, 10), decimate=0)
+
+
+def test_decimate_threaded_through_stats_and_dataset(tmp_path):
+    rng = np.random.default_rng(0)
+    paths = []
+    for i in range(3):
+        p = tmp_path / f"participant{i}_gesture1_s1.mat"
+        sio.savemat(str(p), {"data_emg": rng.normal(size=(100, 2))})
+        paths.append(str(p))
+    shape = (1, 10, 10)  # capacity 100 = the 50 x 2 decimated window
+    mean, std = channel_stats(paths, 100, shape, decimate=2)
+    ds = EMGDataset(paths, [0, 0, 0], 100, norm_stats=(mean, std), image_shape=shape, decimate=2)
+    x = ds[0][0]
+    raw = load_sample(paths[0], 100, shape, decimate=2)
+    assert x.shape == shape and x.dtype == np.float32
+    np.testing.assert_allclose(x, ((raw - mean[:, None, None]) / std[:, None, None]).astype(np.float32), rtol=1e-5)
+    assert not np.allclose(mean, channel_stats(paths, 100, shape, decimate=1)[0])

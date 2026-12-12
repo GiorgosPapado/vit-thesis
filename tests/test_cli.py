@@ -143,3 +143,109 @@ def test_seed_and_seeds_conflict(mat_dir, tmp_path):
     with pytest.raises(SystemExit):
         main(["svm", "--task", "10gest", "--config-dir", str(CONFIGS), "--set", f"data_dir={mat_dir}",
               "--seed", "1", "--seeds", "1,2"])
+
+
+# --- --resume (vit subcommands only; the run itself is covered in test_train_vit.py) ---
+@pytest.mark.parametrize("extra", [["--set", "train.epochs=1"], ["--seed", "1"], ["--seeds", "1,2"],
+                                   ["--split", "random"]])
+def test_resume_rejects_overrides(extra, tmp_path):
+    with pytest.raises(SystemExit, match="--resume"):
+        main(["vit-scratch", "--task", "10gest", "--resume", str(tmp_path), *extra])
+
+
+@pytest.mark.parametrize("extra", [["--config-dir", "x"], ["--out-dir", "x"]])
+def test_resume_rejects_config_dir_and_out_dir(extra, tmp_path):
+    with pytest.raises(SystemExit, match="--resume"):
+        main(["vit-scratch", "--task", "10gest", "--resume", str(tmp_path), *extra])
+
+
+@pytest.mark.parametrize("bad", ["", "no-such-dir", "FILE"])
+def test_resume_rejects_empty_missing_or_non_directory(bad, tmp_path):
+    if bad == "FILE":
+        (tmp_path / "f").write_text("x")
+        bad = str(tmp_path / "f")
+    with pytest.raises(SystemExit, match="existing run directory"):
+        main(["vit-scratch", "--task", "10gest", "--resume", bad])
+
+
+def _resume_dir(tmp_path, text=None, **cfg):
+    run = tmp_path / "run"
+    run.mkdir()
+    base = {"task": "10gest", "seed": 1, "train": {"epochs": 1}, "data_dir": str(tmp_path)}
+    (run / "config.resolved.yaml").write_text(text if text is not None else yaml.safe_dump({**base, **cfg}))
+    return run
+
+
+@pytest.mark.parametrize("text, msg", [("", "empty or not a mapping"), ("- 1\n- 2\n", "empty or not a mapping"),
+                                       ("a: [unclosed", "not valid YAML"), ("task: 10gest\n", "lacks")])
+def test_resume_rejects_unusable_stored_config(text, msg, tmp_path):
+    run = _resume_dir(tmp_path, text)
+    with pytest.raises(SystemExit, match=msg):
+        main(["vit-scratch", "--task", "10gest", "--resume", str(run)])
+
+
+def test_resume_accepts_only_a_data_dir_override(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr("emg_gesture.train_vit.run_vit",
+                        lambda cfg, mode, out, resume_dir=None, **k: seen.update(cfg=cfg, mode=mode, run=resume_dir))
+    new = tmp_path / "mats"
+    new.mkdir()
+    run = _resume_dir(tmp_path, data_dir="/gone/elsewhere")
+    assert main(["vit-google", "--task", "10gest", "--resume", str(run), "--set", f"data_dir={new}"]) == 0
+    assert seen["cfg"]["data_dir"] == str(new) and seen["mode"] == "google" and seen["run"] == run
+    for other in ("seed=2", "data_dir"):
+        with pytest.raises(SystemExit, match="only --set data_dir"):
+            main(["vit-google", "--task", "10gest", "--resume", str(run), "--set", f"data_dir={new}",
+                  "--set", other])
+
+
+def test_resume_missing_data_dir_names_the_override(tmp_path):
+    run = _resume_dir(tmp_path, data_dir=str(tmp_path / "gone"))
+    with pytest.raises(SystemExit, match="--set data_dir="):
+        main(["vit-scratch", "--task", "10gest", "--resume", str(run)])
+    with pytest.raises(SystemExit, match="--set data_dir="):
+        main(["vit-scratch", "--task", "10gest", "--resume", str(run), "--set", f"data_dir={tmp_path / 'nope'}"])
+    (tmp_path / "b").mkdir()
+    run2 = _resume_dir(tmp_path / "b", data_dir=None)
+    with pytest.raises(SystemExit, match="--set data_dir="):
+        main(["vit-scratch", "--task", "10gest", "--resume", str(run2)])
+
+
+def test_resume_failures_become_a_clean_exit(tmp_path, monkeypatch):
+    from emg_gesture.train_vit import ResumeError
+
+    def boom(*a, **k):
+        raise ResumeError("last.pth is broken")
+
+    monkeypatch.setattr("emg_gesture.train_vit.run_vit", boom)
+    run = _resume_dir(tmp_path)
+    with pytest.raises(SystemExit, match="cannot resume .*last.pth is broken"):
+        main(["vit-scratch", "--task", "10gest", "--resume", str(run)])
+
+
+def test_resume_rejects_task_mismatch(tmp_path):
+    (tmp_path / "config.resolved.yaml").write_text(yaml.safe_dump({"task": "10gest"}))
+    with pytest.raises(SystemExit, match="task mismatch"):
+        main(["vit-scratch", "--task", "5gest", "--resume", str(tmp_path)])
+
+
+def test_resume_needs_a_run_directory(tmp_path):
+    with pytest.raises(SystemExit, match="config.resolved.yaml"):
+        main(["vit-google", "--task", "10gest", "--resume", str(tmp_path)])
+
+
+@pytest.mark.parametrize("command", ["svm", "features"])
+def test_resume_is_not_offered_for_the_baselines(command, tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--task", "10gest", "--resume", str(tmp_path)])
+    assert exc.value.code == 2  # argparse: unrecognised argument
+
+
+def test_parse_seeds():
+    from emg_gesture.cli import _parse_seeds
+
+    assert _parse_seeds(None, None) is None
+    assert _parse_seeds(None, "1, 2,3") == [1, 2, 3]
+    for seed, arg in ((1, "1,2"), (None, "a,b"), (None, " , ")):
+        with pytest.raises(SystemExit):
+            _parse_seeds(seed, arg)

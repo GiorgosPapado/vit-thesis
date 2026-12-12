@@ -1,7 +1,11 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+from conftest import make_mat_files
 from emg_gesture import extract_group_from_filename, extract_label_from_filename, list_mat_files, split_files
+from emg_gesture.runs import load_config
 
 
 def _setup(mat_dir):
@@ -103,3 +107,32 @@ def test_split_report_counts(mat_dir):
     assert rep["split_mode"] == "grouped"
     assert sum(sum(c.values()) for c in rep["class_counts"].values()) == len(files)
     assert sum(rep["class_counts"]["test"].values()) == len(te)
+
+
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+METHODS = ("svm", "features", "vit_google", "vit_scratch")
+TASK_NAMES = sorted(p.stem for p in (CONFIGS / "task").glob("*.yaml"))
+
+
+@pytest.mark.parametrize("task", TASK_NAMES)
+@pytest.mark.parametrize("method", METHODS)
+def test_all_methods_resolve_test_size_0_2(method, task):
+    assert load_config(CONFIGS, method, task)["test_size"] == 0.2
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("mode", ["grouped", "random"])
+def test_all_methods_share_test_set(mode, seed, tmp_path):
+    """SVM/features (val_size=0, as cli.py) and both ViT configs (val_size>0) get identical test files."""
+    make_mat_files(tmp_path, participants=tuple(range(1, 11)), gestures=(1, 2), trials=2)
+    files, labels = _setup(tmp_path)
+    tests = {}
+    for method in METHODS:
+        cfg = load_config(CONFIGS, method, "10gest")
+        val_size = float(cfg.get("val_size", 0.0))
+        *_, te = split_files(files, labels, mode=mode, test_size=cfg["test_size"], val_size=val_size, seed=seed)
+        tests[method] = tuple(sorted(te.tolist()))
+    assert len(set(tests.values())) == 1
+    assert tests["svm"] == tests["vit_google"] == tests["vit_scratch"]
+    if mode == "grouped":
+        assert len({extract_group_from_filename(files[i]) for i in tests["svm"]}) == 2  # 20 % of 10 participants

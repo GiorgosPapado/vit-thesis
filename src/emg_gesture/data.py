@@ -97,12 +97,34 @@ def list_mat_files(root: str) -> list:
     return sorted(glob.glob(os.path.join(root, "*.mat")))
 
 
+def decimate_time(data: np.ndarray, factor: int) -> np.ndarray:
+    """Anti-aliased downsampling of a (time, channels) window by ``factor`` along time.
+
+    Uses ``scipy.signal.decimate`` (zero-phase IIR); ``factor == 1`` returns ``data`` unchanged. The output has
+    ``ceil(time / factor)`` rows. Raises ``ValueError`` when the window is too short for the filter.
+    """
+    if factor < 1:
+        raise ValueError(f"decimate must be an integer >= 1, got {factor}")
+    if factor == 1:
+        return data
+    from scipy.signal import decimate
+
+    try:
+        return decimate(data, factor, axis=0)
+    except ValueError as exc:
+        raise ValueError(f"target_length={data.shape[0]} is too short to decimate by {factor} "
+                         f"(anti-aliasing filter: {exc}); use a longer window or model.decimate=1") from exc
+
+
 def load_sample(filepath: str, target_length: int, image_shape=None, input_repr: str = "flatten",
-                spectrogram=None) -> np.ndarray:
+                spectrogram=None, decimate: int = 1) -> np.ndarray:
     """Load one file, zero NaN/inf, pad/truncate time to ``target_length``.
 
     Returns (channels, time). If ``image_shape`` (e.g. VIT_IMAGE_SHAPE) is given, the
     flattened (time, channels) window is padded/truncated and reshaped to it (ViT input).
+    With ``input_repr='flatten'`` and ``decimate`` > 1 the window is first downsampled in time by that factor
+    (anti-aliased, :func:`decimate_time`) so that more of it fits into the image; ``decimate=1`` is the
+    legacy behaviour (the tail of a long window is cut off). The spectrogram and the no-image path ignore it.
     """
     data = np.nan_to_num(sio.loadmat(filepath)[MAT_KEY], nan=0.0, posinf=0.0, neginf=0.0)
     if data.shape[0] < target_length:
@@ -115,21 +137,26 @@ def load_sample(filepath: str, target_length: int, image_shape=None, input_repr:
         return spectrogram_image(data, int(image_shape[-1]), spectrogram)
     if input_repr != "flatten":
         raise ValueError(f"input_repr must be one of {INPUT_REPRS}")
-    flat = data.flatten()
+    flat = decimate_time(data, int(decimate)).flatten()
     n = int(np.prod(image_shape))
     flat = np.pad(flat, (0, n - flat.size)) if flat.size < n else flat[:n]
     return flat.reshape(image_shape)
 
 
 def image_input_report(filepath: str, target_length: int, image_shape=VIT_IMAGE_SHAPE,
-                       input_repr: str = "flatten", spectrogram=None) -> dict:
+                       input_repr: str = "flatten", spectrogram=None, decimate: int = 1, fs=None) -> dict:
     """How much of a (target_length, channels) window fits into ``image_shape`` (see :func:`load_sample`).
 
-    ``load_sample`` flattens the window row-major (time-major) and keeps only the first
-    ``prod(image_shape)`` values, so a window longer than that is truncated in time. Computed from the
-    channel count of ``filepath``; ``retained_fraction`` is capped at 1.0.
+    ``load_sample`` decimates the window in time by ``decimate``, flattens it row-major (time-major) and
+    keeps only the first ``prod(image_shape)`` values, so a window that is still longer than that is truncated
+    in time (``decimate=1``: the legacy case). Computed from the channel count of ``filepath``;
+    ``retained_fraction`` is capped at 1.0. ``fs`` (Hz, optional, reporting only) gives ``effective_fs``.
+    The spectrogram ignores ``decimate`` (reported as ``decimate: 1``, ``decimate_ignored``).
     """
     n_channels = int(sio.loadmat(filepath)[MAT_KEY].shape[1])
+    decimate = int(decimate)
+    if decimate < 1:
+        raise ValueError(f"decimate must be an integer >= 1, got {decimate}")
     n_values = target_length * n_channels
     if input_repr == "spectrogram":
         sp = {**DEFAULT_SPECTROGRAM, **(spectrogram or {})}
@@ -138,20 +165,26 @@ def image_input_report(filepath: str, target_length: int, image_shape=VIT_IMAGE_
                 "image_shape": list(image_shape), "window_values": int(n_values),
                 "image_values": int(np.prod(image_shape)), "retained_fraction": None,
                 "time_covered": 1.0, "truncated": False, "padded": False,
+                "decimate": 1, "decimate_ignored": decimate != 1, "effective_fs": fs,
                 "nperseg": nperseg, "noverlap": noverlap, "n_frequency_bins": nperseg // 2 + 1,
                 "channel_grouping": "3 contiguous channel groups averaged (channel identity not preserved)",
                 "spectrogram": sp, "svm_uses_full_window": True}
     capacity = int(np.prod(image_shape))
-    kept_time = min(target_length, capacity // n_channels)
+    n_time = -(-target_length // decimate)  # ceil: the length scipy.signal.decimate returns
+    n_input = n_time * n_channels  # values after decimation = what is flattened into the image
+    kept_time = min(n_time, capacity // n_channels)
     return {"input_repr": "flatten", "window_shape_time_channels": [int(target_length), n_channels],
-            "image_shape": list(image_shape), "window_values": int(n_values), "image_values": capacity,
-            "retained_fraction": float(min(1.0, capacity / n_values)), "retained_time_samples": int(kept_time),
-            "truncated": bool(n_values > capacity), "padded": bool(n_values < capacity),
+            "image_shape": list(image_shape), "window_values": int(n_values), "input_values": int(n_input),
+            "image_values": capacity, "decimate": decimate,
+            "effective_fs": None if fs is None else float(fs) / decimate,
+            "retained_fraction": float(min(1.0, capacity / n_input)), "retained_time_samples": int(kept_time),
+            "time_covered": float(kept_time / n_time),
+            "truncated": bool(n_input > capacity), "padded": bool(n_input < capacity),
             "svm_uses_full_window": True}
 
 
 def channel_stats(files, target_length: int, image_shape=None, eps: float = 1e-8, input_repr: str = "flatten",
-                  spectrogram=None):
+                  spectrogram=None, decimate: int = 1):
     """Per-channel mean/std (axis 0 of ``load_sample`` output). Use TRAIN files only.
 
     Channels with std < eps get std 1 (zero-std guard).
@@ -159,7 +192,7 @@ def channel_stats(files, target_length: int, image_shape=None, eps: float = 1e-8
     n = 0
     s = ss = None
     for f in files:
-        x = load_sample(f, target_length, image_shape, input_repr, spectrogram).astype(np.float64)
+        x = load_sample(f, target_length, image_shape, input_repr, spectrogram, decimate).astype(np.float64)
         x = x.reshape(x.shape[0], -1)
         if s is None:
             s = np.zeros(x.shape[0])
@@ -394,7 +427,7 @@ class EMGDataset:
     """
 
     def __init__(self, files, labels, target_length: int, norm_stats=None, image_shape=None,
-                 input_repr: str = "flatten", spectrogram=None):
+                 input_repr: str = "flatten", spectrogram=None, decimate: int = 1):
         if len(files) != len(labels):
             raise ValueError("files and labels differ in length")
         self.files = list(files)
@@ -402,13 +435,14 @@ class EMGDataset:
         self.target_length = target_length
         self.norm_stats = norm_stats
         self.image_shape = image_shape
-        self.input_repr, self.spectrogram = input_repr, spectrogram
+        self.input_repr, self.spectrogram, self.decimate = input_repr, spectrogram, decimate
 
     def __len__(self) -> int:
         return len(self.files)
 
     def __getitem__(self, idx):
-        x = load_sample(self.files[idx], self.target_length, self.image_shape, self.input_repr, self.spectrogram)
+        x = load_sample(self.files[idx], self.target_length, self.image_shape, self.input_repr, self.spectrogram,
+                        self.decimate)
         if self.norm_stats is not None:
             mean, std = self.norm_stats
             shape = (-1,) + (1,) * (x.ndim - 1)

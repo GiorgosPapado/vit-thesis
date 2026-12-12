@@ -3,7 +3,7 @@ seed: 42
 split: grouped        # grouped (participant-disjoint) | random (per-file) | session (cross-session, thesis protocol); *part tasks force random from grouped
 train_sessions: [1, 2]  # split: session only; files need a session<k> filename token
 test_sessions: [3]      # split: session only; test_size is ignored, val_size is carved from the train sessions
-test_size: 0.33
+test_size: 0.2         # same for every method (was 0.33 for svm/features); --set test_size=0.33 reproduces the old SVM split
 cv_splits: 3
 stratify: true       # random split only: stratify by label when every class has >= 2 members, else fall back (warning)
 deterministic: false # opt-in torch deterministic algorithms (best effort, may be slower); see README

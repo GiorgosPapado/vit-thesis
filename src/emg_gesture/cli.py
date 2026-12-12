@@ -30,6 +30,7 @@ from .seed import set_seed
 log = logging.getLogger("emg_gesture")
 
 TASKS = ("10gest", "5gest", "17participants", "10part", "5part")
+DEFAULT_CONFIG_DIR, DEFAULT_OUT_DIR = "configs", "runs"
 
 
 def aggregate_runs(run_dirs, out_dir, task, method, seeds) -> Path:
@@ -225,8 +226,8 @@ def _add_common_options(p) -> None:
     p.add_argument("--seed", type=int, default=None, help="default: from config")
     p.add_argument("--seeds", default=None, metavar="S1,S2,...",
                    help="comma list; run each seed and write aggregate.json (mean/std of accuracy, macro-F1)")
-    p.add_argument("--config-dir", default="configs")
-    p.add_argument("--out-dir", default="runs")
+    p.add_argument("--config-dir", default=None, help=f"default: {DEFAULT_CONFIG_DIR}")
+    p.add_argument("--out-dir", default=None, help=f"default: {DEFAULT_OUT_DIR}")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                    help="override a config value (dotted keys ok, e.g. svm.kernel=rbf); repeatable")
 
@@ -238,24 +239,100 @@ def build_parser() -> argparse.ArgumentParser:
                            ("features", "handcrafted time-domain features + LDA/RF/SVM baseline"),
                            ("vit-google", "fine-tune the pretrained Google ViT"),
                            ("vit-scratch", "train a small ViT from scratch")):
-        _add_common_options(sub.add_parser(name, help=helptext))
+        p = sub.add_parser(name, help=helptext)
+        _add_common_options(p)
+        if name.startswith("vit-"):
+            p.add_argument("--resume", default=None, metavar="RUN_DIR",
+                           help="continue a crashed run from RUN_DIR/last.pth using its stored "
+                                "config.resolved.yaml. Rejects --seed, --seeds, --split, --config-dir, --out-dir "
+                                "and every --set except --set data_dir=<path>, which points the run at the .mat "
+                                "files on this machine (e.g. after moving the run to another PC)")
     return parser
+
+
+def _parse_seeds(seed, seeds_arg):
+    """``--seeds 1,2,3`` -> [1, 2, 3] (None when absent); exits with a message on bad input or with ``--seed``."""
+    if seed is not None and seeds_arg is not None:
+        raise SystemExit("use either --seed or --seeds, not both")
+    if seeds_arg is None:
+        return None
+    try:
+        seeds = [int(t) for t in seeds_arg.split(",") if t.strip()]
+    except ValueError:
+        raise SystemExit("--seeds must be a comma list of integers") from None
+    if not seeds:
+        raise SystemExit("--seeds is empty")
+    return seeds
+
+
+def _resume_data_dir_override(overrides):
+    """The one override ``--resume`` accepts, ``--set data_dir=<path>``; returns the path or None."""
+    path = None
+    for item in overrides:
+        key, sep, value = item.partition("=")
+        if key.strip() != "data_dir" or not sep:
+            raise SystemExit(f"--resume accepts only --set data_dir=<path>, not --set {item}: every other value "
+                             "comes from the run's stored config.resolved.yaml")
+        path = value
+    return path
+
+
+def _read_resume_config(run_dir: Path, task: str) -> dict:
+    """Load and sanity-check ``RUN_DIR/config.resolved.yaml``; exits with a message when unusable."""
+    cfg_path = run_dir / "config.resolved.yaml"
+    if not cfg_path.is_file():
+        raise SystemExit(f"{cfg_path} not found: --resume needs a run directory written by emg-gesture")
+    try:
+        with open(cfg_path, encoding="utf8") as f:
+            cfg = yaml.safe_load(f)
+    except (yaml.YAMLError, UnicodeDecodeError) as e:
+        raise SystemExit(f"{cfg_path} is not valid YAML ({e}); cannot resume") from e
+    if not isinstance(cfg, dict) or not cfg:
+        raise SystemExit(f"{cfg_path} is empty or not a mapping; cannot resume")
+    if cfg.get("task") != task:
+        raise SystemExit(f"task mismatch: {run_dir} is a {cfg.get('task')!r} run but --task is {task!r}")
+    missing = [k for k in ("seed", "train") if k not in cfg]
+    if missing or not isinstance(cfg["train"], dict) or "epochs" not in cfg["train"]:
+        raise SystemExit(f"{cfg_path} lacks {', '.join(missing) or 'train.epochs'}; cannot resume")
+    return cfg
+
+
+def _resume_vit(args) -> int:
+    """``--resume RUN_DIR``: strict resume of a crashed ViT run (stored config; only data_dir may be overridden)."""
+    from .train_vit import ResumeError, run_vit
+
+    given = [flag for flag, on in (("--seed", args.seed is not None), ("--seeds", args.seeds is not None),
+                                   ("--split", args.split is not None),
+                                   ("--config-dir", args.config_dir is not None),
+                                   ("--out-dir", args.out_dir is not None)) if on]
+    if given:
+        raise SystemExit(f"--resume reloads the stored config and does not accept {', '.join(given)}")
+    data_dir = _resume_data_dir_override(args.overrides)
+    run_dir = Path(args.resume)
+    if not args.resume or not run_dir.is_dir():
+        raise SystemExit(f"--resume needs an existing run directory, got {args.resume!r}")
+    cfg = _read_resume_config(run_dir, args.task)
+    data_dir = data_dir if data_dir is not None else cfg.get("data_dir")
+    if not data_dir or not Path(os.fspath(data_dir)).is_dir():
+        raise SystemExit(f"data_dir {data_dir!r} is not an existing directory (was the run made on another "
+                         "machine?): pass --set data_dir=<directory with the .mat files>")
+    cfg["data_dir"] = os.fspath(data_dir)
+    try:
+        run_vit(cfg, args.command.split("-", 1)[1], run_dir.parent, resume_dir=run_dir)
+    except ResumeError as e:
+        raise SystemExit(f"cannot resume {run_dir}: {e}") from e
+    return 0
 
 
 def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = build_parser().parse_args(argv)
+    if getattr(args, "resume", None) is not None:
+        return _resume_vit(args)
+    args.config_dir = DEFAULT_CONFIG_DIR if args.config_dir is None else args.config_dir
+    args.out_dir = DEFAULT_OUT_DIR if args.out_dir is None else args.out_dir
     cfg = load_config(args.config_dir, args.command.replace("-", "_"), args.task, args.overrides)
-    if args.seed is not None and args.seeds is not None:
-        raise SystemExit("use either --seed or --seeds, not both")
-    seeds = None
-    if args.seeds is not None:
-        try:
-            seeds = [int(t) for t in args.seeds.split(",") if t.strip()]
-        except ValueError:
-            raise SystemExit("--seeds must be a comma list of integers") from None
-        if not seeds:
-            raise SystemExit("--seeds is empty")
+    seeds = _parse_seeds(args.seed, args.seeds)
     if args.seed is not None:
         cfg["seed"] = args.seed
     if args.split is not None:

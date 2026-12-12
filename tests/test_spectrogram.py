@@ -37,6 +37,13 @@ def test_report_not_truncated_where_flatten_is(files):
     assert "identity not preserved" in spec["channel_grouping"]
 
 
+def test_spectrogram_ignores_decimate_and_report_says_so(files):
+    spec = image_input_report(files[0], TL, SHAPE, "spectrogram", decimate=2, fs=2048)
+    assert spec["decimate"] == 1 and spec["decimate_ignored"] is True and spec["effective_fs"] == 2048
+    np.testing.assert_array_equal(load_sample(files[0], TL, SHAPE, "spectrogram", decimate=2),
+                                  load_sample(files[0], TL, SHAPE, "spectrogram"))
+
+
 def test_sinusoid_peaks_at_expected_frequency_row():
     from emg_gesture.data import spectrogram_image
 

@@ -9,103 +9,93 @@ exactly once, after training, with that checkpoint.
 from __future__ import annotations
 
 import copy
-import csv
-import json
 import logging
 import math
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import yaml
 
-from .augment import augment_data
-from .data import (
-    INPUT_REPRS,
-    EMGDataset,
-    channel_stats,
-    extract_group_from_filename,
-    extract_label_from_filename,
-    image_input_report,
-    list_mat_files,
-    remap_labels,
-    split_files_info,
-    split_report,
+from .checkpoint import (
+    append_history,
+    load_last,
+    recover_best,
+    restore_rng,
+    rewrite_history,
+    rng_state,
+    save_last,
+    stage_save,
+    staged_path,
 )
+from .data import split_report
 from .evaluate import report_eval
-from .runs import resolve_split, unique_run_dir
-from .seed import data_generator, seed_worker, set_seed
+from .runs import unique_run_dir
+from .seed import set_seed
 from .tracking import Tracker
+from .vit_data import prepare_data
+from .vit_model import build_vit, device_info, make_preprocessor, model_revision, resolve_device
+from .vit_outputs import write_outputs
 
 log = logging.getLogger("emg_gesture")
 
-MODES = ("google", "scratch")
-GOOGLE_NAME = "google/vit-base-patch16-224-in21k"
+PRECISIONS = ("auto", "fp32", "bf16")
 
 
-def build_vit(mode: str, n_classes: int, model_cfg: dict | None = None):
-    """Return a ``ViTForImageClassification``.
+def _native_bf16(torch, device) -> bool:
+    """Native bf16 support only: pre-Ampere GPUs can emulate bf16, which is slow, so it does not count."""
+    try:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:  # older torch without the kwarg
+        return torch.cuda.get_device_capability(device)[0] >= 8
 
-    google: ``from_pretrained(model_cfg['name'], num_labels=n_classes)`` (needs network/cache); with
-    ``pretrained: false`` a randomly initialised model from the remaining keys is built instead (smoke tests).
-    scratch: ``ViTForImageClassification(ViTConfig(**model_cfg, num_labels=n_classes))``.
+
+def resolve_precision(name, device) -> str:
+    """Resolve ``train.precision`` (auto | fp32 | bf16) to ``"fp32"`` or ``"bf16"`` for ``device``.
+
+    auto: bf16 on CUDA when the GPU supports it natively (no emulation), else fp32. Explicit bf16 on CPU or on a GPU
+    without bf16 support raises (nothing is silently downgraded). bf16 means autocast only: the weights and
+    the optimizer stay fp32, and no GradScaler is needed (bf16 has the fp32 exponent range).
     """
-    from transformers import ViTConfig, ViTForImageClassification
-
-    if mode not in MODES:
-        raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
-    model_cfg = dict(model_cfg or {})
-    name = model_cfg.pop("name", GOOGLE_NAME)
-    pretrained = model_cfg.pop("pretrained", mode == "google")
-    if mode == "google" and pretrained:
-        if int(model_cfg.get("image_size", 224)) != 224:
-            raise ValueError("pretrained google ViT requires model.image_size=224")
-        return ViTForImageClassification.from_pretrained(name, num_labels=n_classes)
-    return ViTForImageClassification(ViTConfig(num_labels=n_classes, **model_cfg))
-
-
-def make_preprocessor(mode: str, model_cfg: dict | None = None):
-    """Batch preprocessing. google: what the notebook's ViTFeatureExtractor(do_rescale=False) did, i.e.
-    bilinear resize to the processor size (a no-op at 224) then (x - image_mean) / image_std, with mean/std
-    read from the pretrained preprocessor config (0.5 for non-pretrained smoke runs). Implemented in torch so
-    it does not depend on the image-processor backend (PIL backends reject values outside [0, 1]).
-    scratch: identity (inputs are already z-scored)."""
-    if mode != "google":
-        return lambda x: x
-    import torch
-    import torch.nn.functional as F
-
-    model_cfg = model_cfg or {}
-    size = int(model_cfg.get("image_size", 224))
-    mean, std = [0.5] * 3, [0.5] * 3
-    if model_cfg.get("pretrained", True):
-        from transformers import ViTImageProcessor
-
-        proc = ViTImageProcessor.from_pretrained(model_cfg.get("name", GOOGLE_NAME))
-        mean, std = proc.image_mean, proc.image_std
-        sz = proc.size
-        size = int(sz["height"] if isinstance(sz, dict) else getattr(sz, "height", size))
-
-    def preprocess(x):
-        if x.shape[-2:] != (size, size):
-            x = F.interpolate(x, size=(size, size), mode="bilinear", align_corners=False)
-        m = torch.tensor(mean, dtype=x.dtype, device=x.device).view(1, -1, 1, 1)
-        sd = torch.tensor(std, dtype=x.dtype, device=x.device).view(1, -1, 1, 1)
-        return (x - m) / sd
-
-    return preprocess
-
-
-def resolve_device(name: str = "auto"):
     import torch
 
-    if name not in ("auto", "cpu", "cuda"):
-        raise ValueError("device must be auto, cpu or cuda")
-    if name == "cpu":
-        return torch.device("cpu")
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if name == "cuda":
-        log.warning("device=cuda requested but CUDA is unavailable; using cpu")
-    return torch.device("cpu")
+    name = "auto" if name is None else str(name)
+    if name not in PRECISIONS:
+        raise ValueError(f"train.precision must be one of {PRECISIONS}, got {name!r}")
+    supported = device.type == "cuda" and _native_bf16(torch, device)
+    if name == "bf16" and not supported:
+        where = "on CPU" if device.type != "cuda" else "on this GPU (no bf16 support)"
+        raise ValueError(f"train.precision=bf16 is not available {where}: set train.precision to auto or fp32, "
+                         "or run on a bf16-capable CUDA GPU (device=cuda)")
+    return "bf16" if name == "bf16" or (name == "auto" and supported) else "fp32"
+
+
+def _autocast(device, precision: str):
+    """Autocast context for the forward pass and loss; a no-op for fp32."""
+    import torch
+
+    return torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=precision == "bf16")
+
+
+def _start_epoch_clock(device) -> float:
+    import torch
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    return time.perf_counter()
+
+
+def _epoch_cost(device, t0: float) -> dict:
+    """``epoch_time_s``, ``peak_mem_mb`` (peak allocated CUDA memory since the epoch start) and
+    ``peak_reserved_mb`` (peak reserved, which is what decides an OOM); both empty on CPU."""
+    import torch
+
+    cuda = device.type == "cuda"
+    peak = torch.cuda.max_memory_allocated(device) / 2**20 if cuda else ""
+    reserved = torch.cuda.max_memory_reserved(device) / 2**20 if cuda else ""
+    return {"epoch_time_s": time.perf_counter() - t0, "peak_mem_mb": peak, "peak_reserved_mb": reserved}
 
 
 def warmup_cosine_lambda(warmup: int, max_steps: int, eta_min: float = 0.0, base_lr: float = 1.0):
@@ -153,50 +143,6 @@ def scheduler_plan(scfg: dict, epochs: int, steps_per_epoch: int, base_lr: float
                      "total_steps": total, "steps_per_epoch": steps_per_epoch, "eta_min": eta_min}}
 
 
-class AugmentedDataset:
-    """Applies :func:`augment_data` to a dataset with a seeded Generator.
-
-    The Generator is keyed on (seed, epoch, worker id, worker torch seed) so noise differs between workers
-    and between epochs (call :meth:`set_epoch` before each epoch; DataLoader workers are re-created per epoch
-    and get a fresh torch seed, which is mixed in as well) yet stays reproducible for a given seed.
-    """
-
-    def __init__(self, base, seed: int, noise_factor=0.05, scale_factor=0.1):
-        self.base, self.seed = base, seed
-        self.noise_factor, self.scale_factor = noise_factor, scale_factor
-        self.epoch = 0
-        self._rng, self._key = None, None
-
-    def __len__(self):
-        return len(self.base)
-
-    def set_epoch(self, epoch: int) -> None:
-        self.epoch = int(epoch)
-
-    def _worker_context(self):
-        """(worker id, worker torch seed) or (None, None) in the main process."""
-        import torch
-
-        info = torch.utils.data.get_worker_info()
-        if info is None:
-            return None, None
-        return info.id, torch.initial_seed()
-
-    def _get_rng(self):
-        wid, wseed = self._worker_context()
-        key = (self.epoch, wid, wseed)
-        if self._rng is None or key != self._key:
-            entropy = [self.seed, self.epoch]
-            if wid is not None:
-                entropy += [wid + 1, int(wseed) % 2**32]
-            self._rng, self._key = np.random.default_rng(entropy), key
-        return self._rng
-
-    def __getitem__(self, idx):
-        x, y = self.base[idx]
-        return augment_data(x, self._get_rng(), self.noise_factor, self.scale_factor).astype(np.float32), y
-
-
 def is_better(val_acc, val_loss, best_acc, best_loss) -> bool:
     """Checkpoint selection: higher validation accuracy; ties are broken by strictly lower validation loss."""
     return val_acc > best_acc or (val_acc == best_acc and val_loss < best_loss)
@@ -206,29 +152,25 @@ def _batch_stats(logits, targets, loss):
     return float(loss.item()), int((logits.argmax(1) == targets).sum().item()), int(targets.size(0))
 
 
-def predict(model, loader, device, preprocess):
-    """Return (y_true, y_pred) numpy arrays over ``loader``."""
+def predict(model, loader, device, preprocess, precision="fp32"):
+    """Return (y_true, y_pred) numpy arrays over ``loader`` (autocast when ``precision`` is bf16)."""
     import torch
 
     model.eval()
     ys, ps = [], []
     with torch.no_grad():
         for x, y in loader:
-            logits = model(pixel_values=preprocess(x.to(device))).logits
+            with _autocast(device, precision):
+                logits = model(pixel_values=preprocess(x.to(device))).logits
             ps.append(logits.argmax(1).cpu().numpy())
             ys.append(np.asarray(y))
     return np.concatenate(ys), np.concatenate(ps)
 
 
-def fit(model, train_loader, val_loader, tcfg: dict, device, preprocess, best_path, tracker=None):
-    """Train; save the best-validation-accuracy state_dict to ``best_path``. Returns (history, best_epoch).
-
-    The test set is never seen here.
-    """
+def _make_optimizer_and_scheduler(model, tcfg: dict, steps_per_epoch: int):
+    """AdamW plus the optional per-batch warmup-cosine LambdaLR (``None`` when no scheduler is configured)."""
     import torch
 
-    tracker = tracker or Tracker()
-    criterion = torch.nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=float(tcfg["lr"]),
                                   weight_decay=float(tcfg.get("weight_decay", 0.01)),
                                   eps=float(tcfg.get("eps", 1e-8)))
@@ -237,178 +179,337 @@ def fit(model, train_loader, val_loader, tcfg: dict, device, preprocess, best_pa
     if scfg:
         if scfg.get("name") != "warmup_cosine":
             raise ValueError("scheduler.name must be 'warmup_cosine'")
-        plan = scheduler_plan(scfg, int(tcfg["epochs"]), len(train_loader), float(tcfg["lr"]))
+        plan = scheduler_plan(scfg, int(tcfg["epochs"]), steps_per_epoch, float(tcfg["lr"]))
         scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, plan["fn"])
-    clip = tcfg.get("grad_clip")
-    model.to(device)
-    # DataParallel only when several GPUs are present; state_dicts are always saved from the bare module.
-    net = torch.nn.DataParallel(model) if device.type == "cuda" and torch.cuda.device_count() > 1 else model
-    history, best_val, best_loss, best_epoch = [], -1.0, math.inf, -1
-    for epoch in range(int(tcfg["epochs"])):
-        if hasattr(getattr(train_loader, "dataset", None), "set_epoch"):
-            train_loader.dataset.set_epoch(epoch)
-        net.train()
-        loss_sum, correct, total = 0.0, 0, 0
-        for x, y in train_loader:
-            x, y = x.to(device), y.to(device)
-            logits = net(pixel_values=preprocess(x)).logits
-            loss = criterion(logits, y)
-            optimizer.zero_grad()
-            loss.backward()
-            if clip:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), float(clip))
-            optimizer.step()
-            if scheduler is not None:
-                scheduler.step()  # per batch, as in the scratch notebook
+    return optimizer, scheduler
+
+
+@dataclass
+class _Trainer:
+    """What one epoch needs besides the data: the single-device model, optimizer, scheduler, loss and settings."""
+
+    model: object
+    optimizer: object
+    scheduler: object  # None when no scheduler is configured
+    criterion: object
+    device: object
+    preprocess: object
+    clip: float | None = None
+    precision: str = "fp32"
+
+
+def _train_one_epoch(tr: _Trainer, loader):
+    """One training epoch; returns (mean batch loss, accuracy over the epoch)."""
+    import torch
+
+    tr.model.train()
+    loss_sum, correct, total = 0.0, 0, 0
+    for x, y in loader:
+        x, y = x.to(tr.device), y.to(tr.device)
+        with _autocast(tr.device, tr.precision):
+            logits = tr.model(pixel_values=tr.preprocess(x)).logits
+            loss = tr.criterion(logits, y)
+        tr.optimizer.zero_grad()
+        loss.backward()
+        if tr.clip:
+            torch.nn.utils.clip_grad_norm_(tr.model.parameters(), float(tr.clip))
+        tr.optimizer.step()
+        if tr.scheduler is not None:
+            tr.scheduler.step()  # per batch, as in the scratch notebook
+        lo, c, n = _batch_stats(logits, y, loss)
+        loss_sum, correct, total = loss_sum + lo, correct + c, total + n
+    return loss_sum / len(loader), correct / total
+
+
+def _evaluate_epoch(tr: _Trainer, loader):
+    """Validation pass; returns (mean per-batch loss, accuracy)."""
+    import torch
+
+    tr.model.eval()
+    loss_sum, correct, total = 0.0, 0, 0
+    with torch.no_grad():
+        for x, y in loader:
+            x, y = x.to(tr.device), y.to(tr.device)
+            with _autocast(tr.device, tr.precision):
+                logits = tr.model(pixel_values=tr.preprocess(x)).logits
+                loss = tr.criterion(logits, y)  # loss of THIS batch
             lo, c, n = _batch_stats(logits, y, loss)
             loss_sum, correct, total = loss_sum + lo, correct + c, total + n
-        train_loss, train_acc = loss_sum / len(train_loader), correct / total
+    return loss_sum / len(loader), correct / total
 
-        net.eval()
-        vloss_sum, vcorrect, vtotal = 0.0, 0, 0
-        with torch.no_grad():
-            for x, y in val_loader:
-                x, y = x.to(device), y.to(device)
-                logits = net(pixel_values=preprocess(x)).logits
-                lo, c, n = _batch_stats(logits, y, criterion(logits, y))  # loss of THIS batch
-                vloss_sum, vcorrect, vtotal = vloss_sum + lo, vcorrect + c, vtotal + n
-        val_loss, val_acc = vloss_sum / len(val_loader), vcorrect / vtotal
 
+class ResumeError(ValueError):
+    """A run directory cannot be resumed: finished, unreadable checkpoint, or it does not match this run."""
+
+
+@dataclass
+class FitContext:
+    """Crash-safety wiring for :func:`fit`. The default is inert: only ``best_path`` is written."""
+
+    tracker: Tracker = field(default_factory=Tracker)
+    last_path: Path | None = None  # last.pth, rewritten atomically after every epoch
+    history_path: Path | None = None  # history.csv, one row appended (and fsynced) per epoch
+    resume: dict | None = None  # a loaded last.pth (checkpoint.load_last): continue after its epoch
+    meta: dict = field(default_factory=dict)  # stored in last.pth; run_vit compares it on resume
+    precision: str = "fp32"  # resolved train.precision ("fp32" | "bf16", see resolve_precision)
+
+
+@dataclass
+class _Progress:
+    """Loop state that is saved in last.pth and restored on resume."""
+
+    history: list = field(default_factory=list)
+    best_val: float = -1.0
+    best_loss: float = math.inf
+    best_epoch: int = -1
+    epoch: int = 0  # epochs finished
+
+
+_COST_COLUMNS = ("epoch_time_s", "peak_mem_mb", "peak_reserved_mb")
+
+
+def early_stopping_patience(tcfg: dict):
+    """``train.early_stopping.patience``: ``None`` (the default) = off, else an integer >= 1."""
+    raw = (tcfg.get("early_stopping") or {}).get("patience")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise ValueError(f"train.early_stopping.patience must be null or an integer >= 1, got {raw!r}")
+    return raw
+
+
+def _should_stop(prog: _Progress, patience) -> bool:
+    """Stop after ``patience`` finished epochs without an ``is_better`` improvement. Derived from ``best_epoch``
+    (not stored), so a resumed run, including one resumed after the stopping epoch, decides the same."""
+    return patience is not None and prog.epoch > 0 and prog.epoch - prog.best_epoch >= patience
+
+
+def _snapshot(model, optimizer, scheduler, prog: _Progress, generator, device, meta: dict) -> dict:
+    return {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict() if scheduler is not None else None,
+            "epoch": prog.epoch, "best_val": prog.best_val, "best_loss": prog.best_loss,
+            "best_epoch": prog.best_epoch, "history": prog.history,
+            "rng": rng_state(generator, device.type == "cuda"), "meta": meta}
+
+
+def _restore(ckpt: dict, model, optimizer, scheduler, generator) -> _Progress:
+    """Load model, optimizer, scheduler and RNG state from a ``last.pth`` dict; return the loop state."""
+    model.load_state_dict(ckpt["model"])
+    optimizer.load_state_dict(ckpt["optimizer"])
+    if scheduler is not None:
+        if ckpt["scheduler"] is None:
+            raise ValueError("last.pth holds no scheduler state but the config has a scheduler")
+        scheduler.load_state_dict(ckpt["scheduler"])
+    restore_rng(ckpt["rng"], generator)
+    history = [{**r, **{k: r.get(k, "") for k in _COST_COLUMNS}} for r in ckpt["history"]]  # older rows: empty
+    return _Progress(history, float(ckpt["best_val"]), float(ckpt["best_loss"]),
+                     int(ckpt["best_epoch"]), int(ckpt["epoch"]))
+
+
+def fit(model, train_loader, val_loader, tcfg: dict, device, preprocess, best_path, ctx: FitContext | None = None):
+    """Train; save the best-validation-accuracy state_dict to ``best_path``. Returns (history, best_epoch).
+
+    The test set is never seen here. With ``ctx`` (see :class:`FitContext`) every finished epoch appends a
+    history row and rewrites ``last.pth`` atomically; ``ctx.resume`` continues a crashed run. Order inside an
+    epoch, so that a crash at any point resumes consistently: history row, staged best weights, last.pth,
+    then the staged weights replace ``best_model.pth`` (see ``checkpoint.recover_best``).
+    ``train.early_stopping.patience`` (null = off) ends the loop early; the caller sees fewer history rows
+    than ``train.epochs``.
+    """
+    import torch
+
+    ctx = ctx or FitContext()
+    patience = early_stopping_patience(tcfg)
+    optimizer, scheduler = _make_optimizer_and_scheduler(model, tcfg, len(train_loader))
+    model.to(device)  # single device: DataParallel is not used (the device is pinned, see resolve_device)
+    tr = _Trainer(model, optimizer, scheduler, torch.nn.CrossEntropyLoss(), device, preprocess,
+                  tcfg.get("grad_clip"), ctx.precision)
+    generator = getattr(train_loader, "generator", None)
+    prog = _Progress()
+    if ctx.resume is not None:
+        try:
+            prog = _restore(ctx.resume, model, optimizer, scheduler, generator)
+        except (RuntimeError, ValueError, KeyError) as e:
+            raise ResumeError(f"last.pth does not fit this model or config ({type(e).__name__}: {e})") from e
+        log.info("resuming after epoch %d/%s", prog.epoch, tcfg["epochs"])
+        if ctx.history_path is not None:
+            rewrite_history(ctx.history_path, prog.history)  # drops rows of an epoch that was not checkpointed
+    for epoch in range(prog.epoch, int(tcfg["epochs"])):
+        if _should_stop(prog, patience):  # resumed at (or after) the stopping epoch: go straight to evaluation
+            break
+        if hasattr(getattr(train_loader, "dataset", None), "set_epoch"):
+            train_loader.dataset.set_epoch(epoch)
+        t0 = _start_epoch_clock(device)
+        train_loss, train_acc = _train_one_epoch(tr, train_loader)
+        val_loss, val_acc = _evaluate_epoch(tr, val_loader)
         row = {"epoch": epoch + 1, "train_loss": train_loss, "train_acc": train_acc,
-               "val_loss": val_loss, "val_acc": val_acc, "lr": optimizer.param_groups[0]["lr"]}
-        history.append(row)
-        tracker.log_metrics({k: v for k, v in row.items() if k != "epoch"}, step=epoch)
+               "val_loss": val_loss, "val_acc": val_acc, "lr": optimizer.param_groups[0]["lr"],
+               **_epoch_cost(device, t0)}
+        prog.history.append(row)
+        prog.epoch = epoch + 1
+        ctx.tracker.log_metrics({k: v for k, v in row.items() if k != "epoch" and v != ""}, step=epoch)
         log.info("epoch %d/%s train %.4f/%.4f val %.4f/%.4f", epoch + 1, tcfg["epochs"], train_loss, train_acc,
                  val_loss, val_acc)
-        if is_better(val_acc, val_loss, best_val, best_loss):
-            best_val, best_loss, best_epoch = val_acc, val_loss, epoch + 1
-            torch.save(model.state_dict(), best_path)
-    return history, best_epoch
+        staged = None
+        if is_better(val_acc, val_loss, prog.best_val, prog.best_loss):
+            prog.best_val, prog.best_loss, prog.best_epoch = val_acc, val_loss, epoch + 1
+            staged = stage_save(model.state_dict(), best_path, f"epoch{epoch + 1}")
+        if ctx.history_path is not None:
+            append_history(ctx.history_path, row)
+        if ctx.last_path is not None:
+            save_last(ctx.last_path, _snapshot(model, optimizer, scheduler, prog, generator, device, ctx.meta))
+        if staged is not None:
+            os.replace(staged, best_path)
+        if _should_stop(prog, patience):
+            log.info("early stopping after epoch %d: no improvement since epoch %d (patience %d)", prog.epoch,
+                     prog.best_epoch, patience)
+            break
+    return prog.history, prog.best_epoch
 
 
-def run_vit(cfg: dict, mode: str, out_dir="runs", tracker: Tracker | None = None):
-    """Full pipeline for a resolved config; writes and returns the run directory."""
+_RESUME_KEYS = ("mode", "task")
+_RESUME_DATA_KEYS = ("n_train", "n_val", "n_test", "n_classes", "split_sha256")
+
+
+def _check_resume_meta(old: dict, new: dict, keys) -> None:
+    diff = []
+    for k in keys:
+        if old.get(k) == new.get(k):
+            continue
+        if k == "split_sha256":
+            diff.append("split_sha256: the train/val/test file lists differ from the ones the checkpoint was made "
+                        "with (different data files or a different split)")
+        else:
+            diff.append(f"{k}: checkpoint has {old.get(k)!r}, this run has {new.get(k)!r}")
+    if diff:
+        raise ResumeError("the run does not match its checkpoint (" + "; ".join(diff) + ")")
+
+
+def _check_resume_precision(old: dict, precision: str) -> None:
+    """Resuming under another precision changes the numerics; checkpoints without the key are tolerated."""
+    was = old.get("precision")
+    if was is not None and was != precision:
+        raise ResumeError(
+            f"the run does not match its checkpoint (precision: checkpoint has {was!r}, this machine resolved "
+            f"{precision!r}). train.precision=auto is resolved per machine, so resuming on different hardware "
+            "changes the numerics; resume on the same kind of GPU as the original run (precision cannot be "
+            "overridden for a resume)")
+
+
+def _load_resume(resume_dir, mode: str, task: str, epochs: int) -> dict:
+    """Validate a run directory for resuming and return its loaded ``last.pth``. Changes nothing on disk."""
+    run_dir = Path(resume_dir)
+    if (run_dir / "metrics.json").exists():
+        raise ResumeError(f"{run_dir} already has metrics.json: the run finished, there is nothing to resume")
+    last = run_dir / "last.pth"
+    if not last.is_file():
+        raise ResumeError(f"no last.pth in {run_dir}: nothing to resume")
+    try:
+        ckpt = load_last(last)
+    except Exception as e:  # torch.load raises many types for a truncated or corrupt file
+        raise ResumeError(f"{last} is unreadable or not a usable checkpoint ({type(e).__name__}: {e})") from e
+    _check_resume_meta(ckpt["meta"], {"mode": mode, "task": task}, _RESUME_KEYS)
+    if int(ckpt["epoch"]) > epochs:
+        raise ResumeError(f"last.pth is at epoch {ckpt['epoch']} but train.epochs is {epochs}")
+    best = run_dir / "best_model.pth"
+    if not (best.is_file() or staged_path(best, f"epoch{int(ckpt['epoch'])}").is_file()):
+        raise ResumeError(f"no best_model.pth in {run_dir}: cannot resume")
+    return ckpt
+
+
+def _settle_resume_dir(run_dir: Path, ckpt: dict) -> None:
+    """Filesystem fix-ups for a resume, run only after every validation passed: finish an interrupted
+    best-weights commit, then drop stale ``*.tmp`` files (partial writes of the crashed process)."""
+    best = run_dir / "best_model.pth"
+    recover_best(best, ckpt)
+    for tmp in run_dir.glob("*.tmp"):
+        tmp.unlink()
+    if not best.is_file():
+        raise ResumeError(f"no best_model.pth in {run_dir}: cannot resume")
+
+
+def _drop_last_checkpoint(run_dir: Path, tcfg: dict) -> None:
+    """After a successful run: remove last.pth (about 1 GB for vit-google) unless ``keep_last_checkpoint``."""
+    if not tcfg.get("keep_last_checkpoint", False):
+        (run_dir / "last.pth").unlink(missing_ok=True)
+
+
+def run_vit(cfg: dict, mode: str, out_dir="runs", tracker: Tracker | None = None, resume_dir=None):
+    """Full pipeline for a resolved config; writes and returns the run directory.
+
+    ``resume_dir``: continue a crashed run in that directory from its ``last.pth``. ``cfg`` must then be the
+    run's own ``config.resolved.yaml``; the run directory is reused and ``history.csv`` is cut back to the
+    checkpoint epoch. A new tracker run (same name) is opened.
+    """
     import matplotlib
 
     matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
     import torch
-    from torch.utils.data import DataLoader
 
     cfg = copy.deepcopy(cfg)
     seed = int(cfg["seed"])
     set_seed(seed, bool(cfg.get("deterministic", False)))
-    task, label_kind = cfg["task"], cfg["label"]
-    forced_reason = resolve_split(cfg, task)
-    if not float(cfg.get("val_size", 0)) > 0:
-        raise ValueError("val_size must be > 0: the checkpoint is selected on a validation split")
-
-    files = list_mat_files(cfg["data_dir"])
-    if not files:
-        raise FileNotFoundError(f"no .mat files under {cfg['data_dir']!r}")
-    parse = extract_label_from_filename if label_kind == "gesture" else extract_group_from_filename
-    raw = [parse(f) for f in files]
-    if any(v is None for v in raw):
-        raise ValueError(f"could not parse a {label_kind} label from every filename")
-    labels, classes = remap_labels(raw)
-    n_classes = len(classes)
-    if cfg.get("n_classes") not in (None, n_classes):
-        log.warning("config n_classes=%s but %d distinct labels found in %s", cfg["n_classes"], n_classes,
-                    cfg["data_dir"])
-
-    train_idx, val_idx, test_idx, split_info = split_files_info(
-        files, labels, mode=cfg["split"], test_size=cfg["test_size"], val_size=cfg["val_size"], seed=seed,
-        stratify=cfg.get("stratify", True), train_sessions=cfg.get("train_sessions", (1, 2)),
-        test_sessions=cfg.get("test_sessions", (3,)), val_sessions=cfg.get("val_sessions"))
-    if len(val_idx) == 0 or len(test_idx) == 0:
-        raise ValueError("validation or test split is empty; add data or adjust test_size/val_size")
-
-    def pick(idx):
-        return [files[i] for i in idx], labels[idx]
-
-    (train_f, train_y), (val_f, val_y), (test_f, test_y) = pick(train_idx), pick(val_idx), pick(test_idx)
-
-    model_cfg = dict(cfg.get("model") or {})
-    size = int(model_cfg.get("image_size", 224))
-    image_shape = (3, size, size)
-    tl = int(cfg["target_length"])
-    input_repr = model_cfg.get("input_repr", "flatten")
-    if input_repr not in INPUT_REPRS:
-        raise ValueError(f"model.input_repr must be one of {INPUT_REPRS}, got {input_repr!r}")
-    spec = model_cfg.get("spectrogram")
-    vit_input = image_input_report(train_f[0], tl, image_shape, input_repr, spec)
-    if vit_input["truncated"]:
-        log.warning("ViT input truncation: the %s (time, channels) window has %d values but the image holds %d; "
-                    "only the first %.1f%% (%d of %d time samples) reach the ViT, while the SVM sees the full "
-                    "window.", vit_input["window_shape_time_channels"], vit_input["window_values"],
-                    vit_input["image_values"], 100 * vit_input["retained_fraction"],
-                    vit_input["retained_time_samples"], tl)
-    # per-channel (per-plane for spectrogram), train files only
-    stats = channel_stats(train_f, tl, image_shape, input_repr=input_repr, spectrogram=spec)
-
-    def make_ds(f, y):
-        return EMGDataset(f, y, tl, norm_stats=stats, image_shape=image_shape,
-                          input_repr=input_repr, spectrogram=spec)
-
-    train_ds = make_ds(train_f, train_y)
-    acfg = cfg.get("augment") or {}
-    if acfg.get("enabled"):
-        train_ds = AugmentedDataset(train_ds, seed, acfg.get("noise_factor", 0.05), acfg.get("scale_factor", 0.1))
+    task = cfg["task"]
     tcfg = cfg["train"]
-    bs, nw = int(tcfg["batch_size"]), int(tcfg.get("num_workers", 0))
-    kw = {"num_workers": nw, "worker_init_fn": seed_worker}
-    train_loader = DataLoader(train_ds, batch_size=bs, shuffle=True, generator=data_generator(seed), **kw)
-    val_loader = DataLoader(make_ds(val_f, val_y), batch_size=bs, shuffle=False, **kw)
-    test_loader = DataLoader(make_ds(test_f, test_y), batch_size=bs, shuffle=False, **kw)
+    device = resolve_device(cfg.get("device", "auto"))  # first: a bad device fails before any file is touched
+    precision = resolve_precision(tcfg.get("precision", "auto"), device)
+    log.info("precision %s", precision)
+    early_stopping_patience(tcfg)  # validate now, not after data loading
+    ckpt = _load_resume(resume_dir, mode, task, int(tcfg["epochs"])) if resume_dir else None
+    data = prepare_data(cfg)
+    meta = {"mode": mode, "task": task, "n_train": int(len(data.train_idx)), "n_val": int(len(data.val_idx)),
+            "n_test": int(len(data.test_idx)), "n_classes": int(data.n_classes),
+            "split_sha256": data.split_sha256, "split_forced_reason": data.forced_reason,
+            "precision": precision}
+    if ckpt is not None:
+        _check_resume_meta(ckpt["meta"], meta, _RESUME_DATA_KEYS)
+        _check_resume_precision(ckpt["meta"], precision)
+        _settle_resume_dir(Path(resume_dir), ckpt)
+        meta["split_forced_reason"] = ckpt["meta"].get("split_forced_reason")  # the stored config is already forced
 
-    device = resolve_device(cfg.get("device", "auto"))
-    model = build_vit(mode, n_classes, model_cfg)
-    preprocess = make_preprocessor(mode, model_cfg)
+    model = build_vit(mode, data.n_classes, data.model_cfg)
+    preprocess = make_preprocessor(mode, data.model_cfg)
 
     method = f"vit-{mode}"
     tracker = tracker or Tracker(cfg, experiment=task)  # before the run dir: a bad tracking.uri leaves nothing behind
-    run_dir = unique_run_dir(out_dir, task, method, seed)
-    with open(run_dir / "config.resolved.yaml", "w", encoding="utf8") as f:
-        yaml.safe_dump(cfg, f, sort_keys=False)
+    if resume_dir:
+        run_dir = Path(resume_dir)
+    else:
+        run_dir = unique_run_dir(out_dir, task, method, seed)
+        with open(run_dir / "config.resolved.yaml", "w", encoding="utf8") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False)
     tracker.start(run_name=run_dir.name, params=cfg)
     try:
         best_path = run_dir / "best_model.pth"
-        history, best_epoch = fit(model, train_loader, val_loader, tcfg, device, preprocess, best_path, tracker)
-        with open(run_dir / "history.csv", "w", newline="", encoding="utf8") as f:
-            w = csv.DictWriter(f, fieldnames=list(history[0]))
-            w.writeheader()
-            w.writerows(history)
+        ctx = FitContext(tracker, run_dir / "last.pth", run_dir / "history.csv", ckpt, meta, precision)
+        history, best_epoch = fit(model, data.train_loader, data.val_loader, tcfg, device, preprocess, best_path,
+                                  ctx)
 
         # Single test evaluation, after training, with the validation-selected checkpoint.
         model.load_state_dict(torch.load(best_path, map_location=device, weights_only=True))
-        y_true, y_pred = predict(model, test_loader, device, preprocess)
-        res = report_eval(y_true, y_pred, labels=np.arange(n_classes), names=classes,
+        y_true, y_pred = predict(model, data.test_loader, device, preprocess, precision)
+        res = report_eval(y_true, y_pred, labels=np.arange(data.n_classes), names=data.classes,
                           title=f"Test set (ViT {mode}, {task})")
 
         metrics = {
-            "scheduler": (scheduler_plan(tcfg["scheduler"], int(tcfg["epochs"]), len(train_loader),
+            "scheduler": (scheduler_plan(tcfg["scheduler"], int(tcfg["epochs"]), len(data.train_loader),
                                          float(tcfg["lr"]))["info"] if tcfg.get("scheduler") else None),
-            "task": task, "method": method, "split": cfg["split"], "split_forced_reason": forced_reason,
-            **split_report(labels, train_idx, val_idx, test_idx, split_info), "vit_input": vit_input,
-            "seed": seed, "device": device.type,
-            "n_train": int(len(train_idx)), "n_val": int(len(val_idx)), "n_test": int(len(test_idx)),
-            "n_classes": int(n_classes), "epochs": len(history), "best_epoch": best_epoch,
+            "task": task, "method": method, "split": cfg["split"], "split_forced_reason": meta["split_forced_reason"],
+            **split_report(data.labels, data.train_idx, data.val_idx, data.test_idx, data.split_info),
+            "vit_input": data.vit_input,
+            "seed": seed, "device": device.type, **device_info(device), "precision": precision,
+            "model_revision": model_revision(mode, data.model_cfg), "batch_size": int(tcfg["batch_size"]),
+            "n_train": meta["n_train"], "n_val": meta["n_val"], "n_test": meta["n_test"],
+            "n_classes": meta["n_classes"], "epochs": len(history), "best_epoch": best_epoch,
+            "stopped_early": len(history) < int(tcfg["epochs"]),
+            "stop_epoch": len(history) if len(history) < int(tcfg["epochs"]) else None,
+            "resumed_from_epoch": int(ckpt["epoch"]) if ckpt is not None else None,
             "best_val_accuracy": history[best_epoch - 1]["val_acc"],
             "test_accuracy": res["accuracy"], "macro_f1": res["macro_f1"], "chance_uniform": res["chance_uniform"],
             "chance_majority": res["chance_majority"],
         }
-        with open(run_dir / "metrics.json", "w", encoding="utf8") as f:
-            json.dump(metrics, f, indent=2)
-        res["fig"].savefig(run_dir / "confusion.png", dpi=120)
-        plt.close(res["fig"])
-        with open(run_dir / "per_class.csv", "w", newline="", encoding="utf8") as f:
-            w = csv.writer(f)
-            w.writerow(["label", "support", "accuracy"])
-            for lab, sup, acc in zip(classes, res["support"], res["per_class_accuracy"]):
-                w.writerow([int(lab), int(sup), "" if np.isnan(acc) else float(acc)])
-        tracker.log_metrics({"test_accuracy": res["accuracy"], "best_val_accuracy": metrics["best_val_accuracy"]})
-        for name in ("config.resolved.yaml", "metrics.json", "history.csv", "per_class.csv", "confusion.png"):
-            tracker.log_artifact(run_dir / name)
+        write_outputs(run_dir, metrics, res, data.classes, tracker)
+        _drop_last_checkpoint(run_dir, tcfg)
     finally:
         tracker.end()
     log.info("test accuracy %.4f, wrote %s", res["accuracy"], run_dir)

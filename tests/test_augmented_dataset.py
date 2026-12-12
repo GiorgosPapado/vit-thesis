@@ -1,7 +1,7 @@
 """AugmentedDataset RNG behaviour, tested with a torch-free fake base dataset and worker context."""
 import numpy as np
 
-from emg_gesture.train_vit import AugmentedDataset
+from emg_gesture.vit_data import AugmentedDataset
 
 
 class Base:

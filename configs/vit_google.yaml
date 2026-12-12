@@ -1,24 +1,34 @@
 # Fine-tune google/vit-base-patch16-224-in21k (vit_google_10gest.ipynb). Merge: base < this < task.
 test_size: 0.2
 val_size: 0.2        # fraction of train+val held out for checkpoint selection
-device: auto         # auto | cpu | cuda (falls back to cpu if cuda is unavailable)
+fs: 2048             # Hz, reporting only (vit_input.effective_fs = fs / model.decimate)
+device: auto         # auto | cpu | cuda | cuda:N. One GPU is pinned (no DataParallel). auto = cuda:0 if available, else cpu;
+                     # an explicit cuda / cuda:N that is unavailable is an ERROR (no silent cpu fallback)
 model:
   pretrained: true   # false builds a randomly initialised ViTConfig from the keys below (tests/smoke runs)
   name: google/vit-base-patch16-224-in21k
+  # Pinned Hugging Face commit of the pretrained model and its image processor (required when pretrained: true).
+  # First use DOWNLOADS from Hugging Face (network, or a populated HF cache via HF_HOME; also on --resume).
+  revision: b4569560a39a0f1af58e3ddaf17facf20ab919b0
   image_size: 224
-  input_repr: flatten  # flatten (truncating, legacy) | spectrogram (STFT of the full window)
+  input_repr: flatten  # flatten | spectrogram (STFT of the full window)
+  decimate: 2          # flatten only: anti-aliased time downsampling so the whole window fits (1 = legacy truncation)
   spectrogram:         # used only when input_repr: spectrogram
     nperseg: 32
     noverlap: null     # null = nperseg // 2
     log: true          # log1p of the STFT magnitude
 train:
   epochs: 50
+  precision: auto    # auto (bf16 on a bf16-capable CUDA GPU, else fp32) | fp32 | bf16
   batch_size: 32
   lr: 1.0e-4
   weight_decay: 0.01 # torch.optim.AdamW default, which the notebook relied on
   eps: 1.0e-8
   grad_clip: null
   num_workers: 0
+  keep_last_checkpoint: false  # true keeps last.pth (model + optimiser state, ~1 GB for vit-google) after success
+  early_stopping:
+    patience: null   # null = off (keep off for thesis-comparison runs); k = stop after k epochs without a val improvement
   scheduler: null
 augment:
   enabled: false

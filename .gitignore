@@ -153,3 +153,4 @@ cython_debug/
 
 # Experiment outputs
 runs/
+*.pth
