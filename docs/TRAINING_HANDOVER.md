@@ -75,7 +75,7 @@ The SVM run checks `expected_channels` on real data. In the ViT run check `histo
 
 ### M4: measure batch sizes (NEEDS-HARDWARE, NEEDS-DATA)
 
-On `5gest`, one seed, 2-3 epochs: `vit-google` with `--set train.batch_size=32` and `vit-scratch` with `--set train.batch_size=128` (configs currently hold 32 and 256, not measured). Read **`peak_reserved_mb`** (what decides an OOM; `peak_mem_mb` is allocated memory only) and `epoch_time_s` from `history.csv`; optionally try `train.num_workers` 0 and 4 (`scipy.signal.decimate` runs per sample per epoch, so measure dataloader throughput). Choose batch sizes with about 15 % VRAM headroom (about 10 GB of 12 GB reserved), then a developer commits them in the configs and updates the pin in `tests/test_train_vit.py`. Batch size changes `steps_per_epoch` and so the LR schedule; it is recorded in `metrics.json`.
+On `5gest`, one seed, 2-3 epochs: the starting points were `vit-google` with `--set train.batch_size=32` and `vit-scratch` with `--set train.batch_size=128`; the sizes measured (64, 128 and 256) and the result are in the M4 results below, and the configs now hold 64 and 128. Read **`peak_reserved_mb`** (what decides an OOM; `peak_mem_mb` is allocated memory only) and `epoch_time_s` from `history.csv`; optionally try `train.num_workers` 0 and 4 (`scipy.signal.decimate` runs per sample per epoch, so measure dataloader throughput). Choose batch sizes with about 15 % VRAM headroom (about 10 GB of 12 GB reserved), then a developer commits them in the configs and updates the pin in `tests/test_train_vit.py`. Batch size changes `steps_per_epoch` and so the LR schedule; it is recorded in `metrics.json`.
 
 ### Full queue
 
@@ -109,7 +109,7 @@ Early stopping is off by default (`train.early_stopping.patience: null`) and mus
 | vit-scratch | 128 | about 31 | 7,584 | use |
 | vit-scratch | 256 | about 40 | 15,056 | exceeds 12 GB (spills to system memory on Windows), slower |
 
-A first vit-google run at batch 32, 1 epoch, reserved 4,080 MB and took 96.5 s (includes warm-up; not comparable). Chosen: vit-google 64, vit-scratch 128 (below the 15 % headroom limit of about 10 GB). The configs still hold 32 and 256 until a developer commits the change and updates the pin in `tests/test_train_vit.py`. Rough scratch cost at 128: 500 epochs x 31 s is about 4.3 h per run on `5gest`, about twice that on `10gest`, times 3 seeds. Only 2 epochs were measured, so the accuracies (0.70 and 0.53 for google, about 0.2 for scratch) mean nothing.
+A first vit-google run at batch 32, 1 epoch, reserved 4,080 MB and took 96.5 s (includes warm-up; not comparable). Chosen: vit-google 64, vit-scratch 128 (below the 15 % headroom limit of about 10 GB). The configs now hold 64 and 128 and the pin in `tests/test_train_vit.py` matches (they were 32 and 256, never measured). The thesis batch sizes are therefore not reproduced; the batch size is recorded in `metrics.json`. Rough scratch cost at 128: 500 epochs x 31 s is about 4.3 h per run on `5gest`, about twice that on `10gest`, times 3 seeds. Only 2 epochs were measured, so the accuracies (0.70 and 0.53 for google, about 0.2 for scratch) mean nothing.
 
 ## Keep the model
 

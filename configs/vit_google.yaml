@@ -20,7 +20,7 @@ model:
 train:
   epochs: 50
   precision: auto    # auto (bf16 on a bf16-capable CUDA GPU, else fp32) | fp32 | bf16
-  batch_size: 32
+  batch_size: 64     # measured on an RTX 3060 12 GB (M4): 6.7 GB reserved, same speed as 128
   lr: 1.0e-4
   weight_decay: 0.01 # torch.optim.AdamW default, which the notebook relied on
   eps: 1.0e-8

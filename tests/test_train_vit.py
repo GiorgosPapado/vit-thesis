@@ -55,7 +55,7 @@ def _run(mode, task, mat_dir, out, *extra):
 
 
 def test_config_merge_all_tasks():
-    for mode, ep, bs in (("google", 50, 32), ("scratch", 500, 256)):
+    for mode, ep, bs in (("google", 50, 64), ("scratch", 500, 128)):
         for task in TASKS:
             cfg = load_config(CONFIGS, f"vit_{mode}", task)
             assert cfg["train"]["epochs"] == ep and cfg["train"]["batch_size"] == bs
