@@ -41,10 +41,10 @@ python scripts/inspect_channels.py --source-dir <RAW> --n-records 20
 
 | Item | Value |
 |---|---|
-| Kept channel indices (28) | _to fill after inspection_ |
-| Dropped channels (index, `sig_name`) (4) | _to fill after inspection_ |
-| Records inspected / date | _to fill_ |
-| Evidence (std of dropped vs median kept) | _to fill_ |
+| Kept channel indices (28) | 0-15 (F1-F16), 17-22 and 25-30 (W1-W12) |
+| Dropped channels (index, `sig_name`) (4) | 16 U1, 23 U2, 24 U3, 31 U4 |
+| Records inspected / date | 20 of 15,351 (evenly spaced), 2026-12-13, GRABMyo 1.1.0 |
+| Evidence (std of dropped vs median kept) | U1-U4 std about 0.006 mV each; kept channels 0.03-0.10 mV (median about 0.058). The inspector's 1 % relative threshold did not flag them, so the choice rests on the names and this gap. Matches the thesis's 28 channels. |
 
 Limits of the inspector: it pools samples, so it does not report per-record std or NaN counts; the converter prints a warning per record with NaNs.
 
@@ -99,6 +99,17 @@ Scratch training is 500 epochs and by far the longest; time per run is not measu
 A crashed ViT run is continued with `emg-gesture vit-google --task 10gest --resume runs/<dir>` (use the same command name as the original run; `--task` must match). It reloads the stored `config.resolved.yaml` and `last.pth`, and accepts no `--set` except `--set data_dir=<path>` (for another PC); `--seed`, `--seeds` and `--split` are rejected. It refuses a finished run (`metrics.json` exists), a changed file split, precision or `model.revision`. A resumed `--seeds` run does not write `aggregate.json` (no aggregate subcommand yet). MLflow opens a new run on resume. Resume is bit-exact only on CPU with `num_workers=0`; on GPU it is statistically equivalent. `last.pth` is about 1 GB for vit-google and is deleted after success unless `train.keep_last_checkpoint: true`.
 
 Early stopping is off by default (`train.early_stopping.patience: null`) and must stay off for thesis-comparison runs; it truncates the cosine schedule.
+
+### M4 results (measured 2026-12-13, RTX 3060 12 GB, `5gest`, seed 1, 2 epochs, bf16)
+
+| Model | batch | epoch_time_s | peak_reserved_mb | Verdict |
+|---|---|---|---|---|
+| vit-google | 64 | about 61 | 6,712 | use |
+| vit-google | 128 | about 60 | 11,480 | no time gain, almost no headroom |
+| vit-scratch | 128 | about 31 | 7,584 | use |
+| vit-scratch | 256 | about 40 | 15,056 | exceeds 12 GB (spills to system memory on Windows), slower |
+
+A first vit-google run at batch 32, 1 epoch, reserved 4,080 MB and took 96.5 s (includes warm-up; not comparable). Chosen: vit-google 64, vit-scratch 128 (below the 15 % headroom limit of about 10 GB). The configs still hold 32 and 256 until a developer commits the change and updates the pin in `tests/test_train_vit.py`. Rough scratch cost at 128: 500 epochs x 31 s is about 4.3 h per run on `5gest`, about twice that on `10gest`, times 3 seeds. Only 2 epochs were measured, so the accuracies (0.70 and 0.53 for google, about 0.2 for scratch) mean nothing.
 
 ## Keep the model
 
