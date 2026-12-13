@@ -21,17 +21,18 @@ def uses_pretrained(mode: str, model_cfg: dict | None) -> bool:
 
 def model_revision(mode: str, model_cfg: dict | None):
     """The pinned Hugging Face revision of a pretrained run, else ``None`` (scratch, or ``pretrained: false``)."""
-    return (model_cfg or {}).get("revision") if uses_pretrained(mode, model_cfg) else None
+    return _require_revision(model_cfg or {}) if uses_pretrained(mode, model_cfg) else None
 
 
 def _require_revision(model_cfg: dict) -> str:
     revision = model_cfg.get("revision")
-    if not revision:
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError(
-            "model.pretrained=true needs model.revision (a Hugging Face commit sha) so the pretrained "
-            "weights are pinned: set it in the config, or set model.pretrained=false for a random init"
+            "model.pretrained=true needs model.revision to be a full 40-character lowercase hex Hugging Face "
+            f"commit sha (a branch or tag name such as 'main' is not a pin; got {revision!r}): set it in the "
+            "config, or set model.pretrained=false for a random init"
         )
-    return str(revision)
+    return revision
 
 
 def build_vit(mode: str, n_classes: int, model_cfg: dict | None = None):

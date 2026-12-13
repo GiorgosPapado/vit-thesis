@@ -67,8 +67,10 @@ def resolve_precision(name, device) -> str:
     supported = device.type == "cuda" and _native_bf16(torch, device)
     if name == "bf16" and not supported:
         where = "on CPU" if device.type != "cuda" else "on this GPU (no bf16 support)"
-        raise ValueError(f"train.precision=bf16 is not available {where}: set train.precision to auto or fp32, "
-                         "or run on a bf16-capable CUDA GPU (device=cuda)")
+        raise ValueError(
+            f"train.precision=bf16 is not available {where}: set train.precision to auto or fp32, "
+            "or run on a bf16-capable CUDA GPU (device=cuda)"
+        )
     return "bf16" if name == "bf16" or (name == "auto" and supported) else "fp32"
 
 
@@ -138,9 +140,16 @@ def scheduler_plan(scfg: dict, epochs: int, steps_per_epoch: int, base_lr: float
         warmup, total = int(scfg["warmup_epochs"]), int(scfg["max_epochs"])
     else:
         warmup, total = int(scfg["warmup_epochs"]) * steps_per_epoch, int(epochs) * steps_per_epoch
-    return {"fn": warmup_cosine_lambda(warmup, total, eta_min, base_lr),
-            "info": {"mode": "legacy_epoch_units" if legacy else "optimiser_steps", "warmup_steps": warmup,
-                     "total_steps": total, "steps_per_epoch": steps_per_epoch, "eta_min": eta_min}}
+    return {
+        "fn": warmup_cosine_lambda(warmup, total, eta_min, base_lr),
+        "info": {
+            "mode": "legacy_epoch_units" if legacy else "optimiser_steps",
+            "warmup_steps": warmup,
+            "total_steps": total,
+            "steps_per_epoch": steps_per_epoch,
+            "eta_min": eta_min,
+        },
+    }
 
 
 def is_better(val_acc, val_loss, best_acc, best_loss) -> bool:
@@ -171,9 +180,12 @@ def _make_optimizer_and_scheduler(model, tcfg: dict, steps_per_epoch: int):
     """AdamW plus the optional per-batch warmup-cosine LambdaLR (``None`` when no scheduler is configured)."""
     import torch
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=float(tcfg["lr"]),
-                                  weight_decay=float(tcfg.get("weight_decay", 0.01)),
-                                  eps=float(tcfg.get("eps", 1e-8)))
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=float(tcfg["lr"]),
+        weight_decay=float(tcfg.get("weight_decay", 0.01)),
+        eps=float(tcfg.get("eps", 1e-8)),
+    )
     scfg = tcfg.get("scheduler")
     scheduler = None
     if scfg:
@@ -285,11 +297,18 @@ def _should_stop(prog: _Progress, patience) -> bool:
 
 
 def _snapshot(model, optimizer, scheduler, prog: _Progress, generator, device, meta: dict) -> dict:
-    return {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
-            "scheduler": scheduler.state_dict() if scheduler is not None else None,
-            "epoch": prog.epoch, "best_val": prog.best_val, "best_loss": prog.best_loss,
-            "best_epoch": prog.best_epoch, "history": prog.history,
-            "rng": rng_state(generator, device.type == "cuda"), "meta": meta}
+    return {
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "scheduler": scheduler.state_dict() if scheduler is not None else None,
+        "epoch": prog.epoch,
+        "best_val": prog.best_val,
+        "best_loss": prog.best_loss,
+        "best_epoch": prog.best_epoch,
+        "history": prog.history,
+        "rng": rng_state(generator, device.type == "cuda"),
+        "meta": meta,
+    }
 
 
 def _restore(ckpt: dict, model, optimizer, scheduler, generator) -> _Progress:
@@ -302,8 +321,9 @@ def _restore(ckpt: dict, model, optimizer, scheduler, generator) -> _Progress:
         scheduler.load_state_dict(ckpt["scheduler"])
     restore_rng(ckpt["rng"], generator)
     history = [{**r, **{k: r.get(k, "") for k in _COST_COLUMNS}} for r in ckpt["history"]]  # older rows: empty
-    return _Progress(history, float(ckpt["best_val"]), float(ckpt["best_loss"]),
-                     int(ckpt["best_epoch"]), int(ckpt["epoch"]))
+    return _Progress(
+        history, float(ckpt["best_val"]), float(ckpt["best_loss"]), int(ckpt["best_epoch"]), int(ckpt["epoch"])
+    )
 
 
 def fit(model, train_loader, val_loader, tcfg: dict, device, preprocess, best_path, ctx: FitContext | None = None):
@@ -322,8 +342,16 @@ def fit(model, train_loader, val_loader, tcfg: dict, device, preprocess, best_pa
     patience = early_stopping_patience(tcfg)
     optimizer, scheduler = _make_optimizer_and_scheduler(model, tcfg, len(train_loader))
     model.to(device)  # single device: DataParallel is not used (the device is pinned, see resolve_device)
-    tr = _Trainer(model, optimizer, scheduler, torch.nn.CrossEntropyLoss(), device, preprocess,
-                  tcfg.get("grad_clip"), ctx.precision)
+    tr = _Trainer(
+        model,
+        optimizer,
+        scheduler,
+        torch.nn.CrossEntropyLoss(),
+        device,
+        preprocess,
+        tcfg.get("grad_clip"),
+        ctx.precision,
+    )
     generator = getattr(train_loader, "generator", None)
     prog = _Progress()
     if ctx.resume is not None:
@@ -342,14 +370,27 @@ def fit(model, train_loader, val_loader, tcfg: dict, device, preprocess, best_pa
         t0 = _start_epoch_clock(device)
         train_loss, train_acc = _train_one_epoch(tr, train_loader)
         val_loss, val_acc = _evaluate_epoch(tr, val_loader)
-        row = {"epoch": epoch + 1, "train_loss": train_loss, "train_acc": train_acc,
-               "val_loss": val_loss, "val_acc": val_acc, "lr": optimizer.param_groups[0]["lr"],
-               **_epoch_cost(device, t0)}
+        row = {
+            "epoch": epoch + 1,
+            "train_loss": train_loss,
+            "train_acc": train_acc,
+            "val_loss": val_loss,
+            "val_acc": val_acc,
+            "lr": optimizer.param_groups[0]["lr"],
+            **_epoch_cost(device, t0),
+        }
         prog.history.append(row)
         prog.epoch = epoch + 1
         ctx.tracker.log_metrics({k: v for k, v in row.items() if k != "epoch" and v != ""}, step=epoch)
-        log.info("epoch %d/%s train %.4f/%.4f val %.4f/%.4f", epoch + 1, tcfg["epochs"], train_loss, train_acc,
-                 val_loss, val_acc)
+        log.info(
+            "epoch %d/%s train %.4f/%.4f val %.4f/%.4f",
+            epoch + 1,
+            tcfg["epochs"],
+            train_loss,
+            train_acc,
+            val_loss,
+            val_acc,
+        )
         staged = None
         if is_better(val_acc, val_loss, prog.best_val, prog.best_loss):
             prog.best_val, prog.best_loss, prog.best_epoch = val_acc, val_loss, epoch + 1
@@ -361,8 +402,12 @@ def fit(model, train_loader, val_loader, tcfg: dict, device, preprocess, best_pa
         if staged is not None:
             os.replace(staged, best_path)
         if _should_stop(prog, patience):
-            log.info("early stopping after epoch %d: no improvement since epoch %d (patience %d)", prog.epoch,
-                     prog.best_epoch, patience)
+            log.info(
+                "early stopping after epoch %d: no improvement since epoch %d (patience %d)",
+                prog.epoch,
+                prog.best_epoch,
+                patience,
+            )
             break
     return prog.history, prog.best_epoch
 
@@ -377,8 +422,10 @@ def _check_resume_meta(old: dict, new: dict, keys) -> None:
         if old.get(k) == new.get(k):
             continue
         if k == "split_sha256":
-            diff.append("split_sha256: the train/val/test file lists differ from the ones the checkpoint was made "
-                        "with (different data files or a different split)")
+            diff.append(
+                "split_sha256: the train/val/test file lists differ from the ones the checkpoint was made "
+                "with (different data files or a different split)"
+            )
         else:
             diff.append(f"{k}: checkpoint has {old.get(k)!r}, this run has {new.get(k)!r}")
     if diff:
@@ -393,7 +440,21 @@ def _check_resume_precision(old: dict, precision: str) -> None:
             f"the run does not match its checkpoint (precision: checkpoint has {was!r}, this machine resolved "
             f"{precision!r}). train.precision=auto is resolved per machine, so resuming on different hardware "
             "changes the numerics; resume on the same kind of GPU as the original run (precision cannot be "
-            "overridden for a resume)")
+            "overridden for a resume)"
+        )
+
+
+def _check_resume_revision(old: dict, revision) -> None:
+    """The processor mean/std come from ``model.revision``: a changed pin would silently mismatch the stored
+    weights. Checkpoints without the key are tolerated, with a warning."""
+    if "model_revision" not in old:
+        log.warning("the checkpoint has no model_revision: cannot verify that model.revision (%r) matches it", revision)
+        return
+    if old["model_revision"] != revision:
+        raise ResumeError(
+            f"the run does not match its checkpoint (model_revision: checkpoint has {old['model_revision']!r}, "
+            f"this run has {revision!r}); model.revision cannot be changed for a resume"
+        )
 
 
 def _load_resume(resume_dir, mode: str, task: str, epochs: int) -> dict:
@@ -457,13 +518,22 @@ def run_vit(cfg: dict, mode: str, out_dir="runs", tracker: Tracker | None = None
     early_stopping_patience(tcfg)  # validate now, not after data loading
     ckpt = _load_resume(resume_dir, mode, task, int(tcfg["epochs"])) if resume_dir else None
     data = prepare_data(cfg)
-    meta = {"mode": mode, "task": task, "n_train": int(len(data.train_idx)), "n_val": int(len(data.val_idx)),
-            "n_test": int(len(data.test_idx)), "n_classes": int(data.n_classes),
-            "split_sha256": data.split_sha256, "split_forced_reason": data.forced_reason,
-            "precision": precision}
+    meta = {
+        "mode": mode,
+        "task": task,
+        "n_train": int(len(data.train_idx)),
+        "n_val": int(len(data.val_idx)),
+        "n_test": int(len(data.test_idx)),
+        "n_classes": int(data.n_classes),
+        "split_sha256": data.split_sha256,
+        "split_forced_reason": data.forced_reason,
+        "precision": precision,
+        "model_revision": model_revision(mode, data.model_cfg),
+    }
     if ckpt is not None:
         _check_resume_meta(ckpt["meta"], meta, _RESUME_DATA_KEYS)
         _check_resume_precision(ckpt["meta"], precision)
+        _check_resume_revision(ckpt["meta"], meta["model_revision"])
         _settle_resume_dir(Path(resume_dir), ckpt)
         meta["split_forced_reason"] = ckpt["meta"].get("split_forced_reason")  # the stored config is already forced
 
@@ -482,30 +552,48 @@ def run_vit(cfg: dict, mode: str, out_dir="runs", tracker: Tracker | None = None
     try:
         best_path = run_dir / "best_model.pth"
         ctx = FitContext(tracker, run_dir / "last.pth", run_dir / "history.csv", ckpt, meta, precision)
-        history, best_epoch = fit(model, data.train_loader, data.val_loader, tcfg, device, preprocess, best_path,
-                                  ctx)
+        history, best_epoch = fit(model, data.train_loader, data.val_loader, tcfg, device, preprocess, best_path, ctx)
 
         # Single test evaluation, after training, with the validation-selected checkpoint.
         model.load_state_dict(torch.load(best_path, map_location=device, weights_only=True))
         y_true, y_pred = predict(model, data.test_loader, device, preprocess, precision)
-        res = report_eval(y_true, y_pred, labels=np.arange(data.n_classes), names=data.classes,
-                          title=f"Test set (ViT {mode}, {task})")
+        res = report_eval(
+            y_true, y_pred, labels=np.arange(data.n_classes), names=data.classes, title=f"Test set (ViT {mode}, {task})"
+        )
 
         metrics = {
-            "scheduler": (scheduler_plan(tcfg["scheduler"], int(tcfg["epochs"]), len(data.train_loader),
-                                         float(tcfg["lr"]))["info"] if tcfg.get("scheduler") else None),
-            "task": task, "method": method, "split": cfg["split"], "split_forced_reason": meta["split_forced_reason"],
+            "scheduler": (
+                scheduler_plan(tcfg["scheduler"], int(tcfg["epochs"]), len(data.train_loader), float(tcfg["lr"]))[
+                    "info"
+                ]
+                if tcfg.get("scheduler")
+                else None
+            ),
+            "task": task,
+            "method": method,
+            "split": cfg["split"],
+            "split_forced_reason": meta["split_forced_reason"],
             **split_report(data.labels, data.train_idx, data.val_idx, data.test_idx, data.split_info),
             "vit_input": data.vit_input,
-            "seed": seed, "device": device.type, **device_info(device), "precision": precision,
-            "model_revision": model_revision(mode, data.model_cfg), "batch_size": int(tcfg["batch_size"]),
-            "n_train": meta["n_train"], "n_val": meta["n_val"], "n_test": meta["n_test"],
-            "n_classes": meta["n_classes"], "epochs": len(history), "best_epoch": best_epoch,
+            "seed": seed,
+            "device": device.type,
+            **device_info(device),
+            "precision": precision,
+            "model_revision": meta["model_revision"],
+            "batch_size": int(tcfg["batch_size"]),
+            "n_train": meta["n_train"],
+            "n_val": meta["n_val"],
+            "n_test": meta["n_test"],
+            "n_classes": meta["n_classes"],
+            "epochs": len(history),
+            "best_epoch": best_epoch,
             "stopped_early": len(history) < int(tcfg["epochs"]),
             "stop_epoch": len(history) if len(history) < int(tcfg["epochs"]) else None,
             "resumed_from_epoch": int(ckpt["epoch"]) if ckpt is not None else None,
             "best_val_accuracy": history[best_epoch - 1]["val_acc"],
-            "test_accuracy": res["accuracy"], "macro_f1": res["macro_f1"], "chance_uniform": res["chance_uniform"],
+            "test_accuracy": res["accuracy"],
+            "macro_f1": res["macro_f1"],
+            "chance_uniform": res["chance_uniform"],
             "chance_majority": res["chance_majority"],
         }
         write_outputs(run_dir, metrics, res, data.classes, tracker)

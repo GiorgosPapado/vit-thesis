@@ -11,7 +11,7 @@ from emg_gesture.runs import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "configs"
-FAST = ["--set", "target_length=40", "--set", "svm.pca_components=5"]
+FAST = ["--set", "target_length=40", "--set", "svm.pca_components=5", "--set", "expected_channels=4"]
 
 
 def _run(task, mat_dir, out, *extra):
@@ -249,3 +249,30 @@ def test_parse_seeds():
     for seed, arg in ((1, "1,2"), (None, "a,b"), (None, " , ")):
         with pytest.raises(SystemExit):
             _parse_seeds(seed, arg)
+
+
+def test_base_config_expects_28_channels():
+    for method in ("svm", "features", "vit_google", "vit_scratch"):
+        assert load_config(CONFIGS, method, "10gest")["expected_channels"] == 28
+
+
+def test_load_rows_is_a_preallocated_float32_matrix(mat_dir):
+    from emg_gesture.cli import _load_rows
+    from emg_gesture.data import list_mat_files, load_flattened
+
+    files = list_mat_files(str(mat_dir))
+    idx = [3, 0, 5]
+    X = _load_rows(files, idx, 40)
+    ref = np.array([load_flattened(files[i], 40).astype(np.float64) for i in idx])
+    assert X.dtype == np.float32 and X.shape == (3, 40 * 4) == ref.shape
+    np.testing.assert_allclose(X, ref, rtol=1e-6)
+    assert _load_rows(files, [], 40).shape[0] == 0
+
+
+@pytest.mark.parametrize("method", ["svm", "features"])
+def test_channel_count_mismatch_stops_the_sklearn_run_before_loading(method, mat_dir, tmp_path):
+    argv = [method, "--task", "10gest", "--config-dir", str(CONFIGS), "--out-dir", str(tmp_path / "runs"),
+            "--set", f"data_dir={mat_dir}", "--set", "target_length=40"]  # base default: 28 channels, files have 4
+    with pytest.raises(ValueError, match="convert with --channels"):
+        main(argv)
+    assert not (tmp_path / "runs").exists() or not any((tmp_path / "runs").iterdir())

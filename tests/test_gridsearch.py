@@ -7,7 +7,7 @@ import sklearn.model_selection as ms
 from emg_gesture.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
-FAST = ["--set", "target_length=40", "--set", "svm.pca_components=5"]
+FAST = ["--set", "target_length=40", "--set", "svm.pca_components=5", "--set", "expected_channels=4"]
 SMALL_GRID = ["--set", "svm.grid.C=[1,10]", "--set", "svm.grid.kernel=[linear,rbf]",
               "--set", "svm.grid.gamma=[scale]"]
 

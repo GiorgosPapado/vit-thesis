@@ -8,4 +8,5 @@ cv_splits: 3
 stratify: true       # random split only: stratify by label when every class has >= 2 members, else fall back (warning)
 deterministic: false # opt-in torch deterministic algorithms (best effort, may be slower); see README
 target_length: 10240
+expected_channels: 28  # checked on the first file; the converted dataset keeps 28 of the 32 channels (null = no check)
 data_dir: null        # set per task (relative to the working directory) or via --set data_dir=...

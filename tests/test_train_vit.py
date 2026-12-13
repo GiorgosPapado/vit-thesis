@@ -17,15 +17,36 @@ from emg_gesture.cli import TASKS, main  # noqa: E402
 from emg_gesture.runs import load_config  # noqa: E402
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
-TINY_MODEL = {"image_size": 32, "patch_size": 8, "hidden_size": 16, "num_attention_heads": 2,
-              "num_hidden_layers": 1, "intermediate_size": 32}
+TINY_MODEL = {
+    "image_size": 32,
+    "patch_size": 8,
+    "hidden_size": 16,
+    "num_attention_heads": 2,
+    "num_hidden_layers": 1,
+    "intermediate_size": 32,
+}
 TINY = [f"model.{k}={v}" for k, v in TINY_MODEL.items()] + [
-    "model.pretrained=false", "train.epochs=3", "train.batch_size=4", "device=cpu", "target_length=40"]
+    "model.pretrained=false",
+    "train.epochs=3",
+    "train.batch_size=4",
+    "device=cpu",
+    "target_length=40",
+    "expected_channels=4",
+]
 
 
 def _run(mode, task, mat_dir, out, *extra):
-    argv = [f"vit-{mode}", "--task", task, "--config-dir", str(CONFIGS), "--out-dir", str(out),
-            "--set", f"data_dir={mat_dir}"]
+    argv = [
+        f"vit-{mode}",
+        "--task",
+        task,
+        "--config-dir",
+        str(CONFIGS),
+        "--out-dir",
+        str(out),
+        "--set",
+        f"data_dir={mat_dir}",
+    ]
     for item in (*TINY, *extra):
         argv += ["--set", item]
     assert main(argv) == 0
@@ -44,8 +65,14 @@ def test_config_merge_all_tasks():
 @pytest.mark.parametrize("mode", ["google", "scratch"])
 def test_smoke_both_modes(mode, mat_dir, tmp_path):
     run = _run(mode, "10gest", mat_dir, tmp_path / "runs", "seed=3")
-    for name in ("config.resolved.yaml", "metrics.json", "confusion.png", "per_class.csv", "history.csv",
-                 "best_model.pth"):
+    for name in (
+        "config.resolved.yaml",
+        "metrics.json",
+        "confusion.png",
+        "per_class.csv",
+        "history.csv",
+        "best_model.pth",
+    ):
         assert (run / name).stat().st_size > 0
     with open(run / "history.csv", encoding="utf8") as f:
         rows = list(csv.DictReader(f))
@@ -90,8 +117,9 @@ def test_test_eval_once_after_training_with_val_selected_checkpoint(mat_dir, tmp
     metrics = json.loads((run / "metrics.json").read_text())
     assert events[1][1] == metrics["n_test"]
     history, best_epoch = events[0][1]
-    assert best_epoch == max(range(len(history)),
-                             key=lambda i: (history[i]["val_acc"], -history[i]["val_loss"], -i)) + 1
+    assert (
+        best_epoch == max(range(len(history)), key=lambda i: (history[i]["val_acc"], -history[i]["val_loss"], -i)) + 1
+    )
     assert metrics["best_val_accuracy"] == history[best_epoch - 1]["val_acc"]
 
 
@@ -103,8 +131,9 @@ def test_fit_tracks_best_validation_epoch():
     y = torch.tensor([0, 1, 2, 0, 1, 2, 0, 1])
     loader = [(x[:4], y[:4]), (x[4:], y[4:])]
     with tempfile.TemporaryDirectory() as d:
-        hist, best = train_vit.fit(model, loader, loader, {"epochs": 2, "lr": 1e-3}, torch.device("cpu"),
-                                   lambda t: t, Path(d) / "b.pth")
+        hist, best = train_vit.fit(
+            model, loader, loader, {"epochs": 2, "lr": 1e-3}, torch.device("cpu"), lambda t: t, Path(d) / "b.pth"
+        )
         assert (Path(d) / "b.pth").exists()
     assert len(hist) == 2 and best in (1, 2)
 
@@ -152,16 +181,17 @@ def test_fit_keeps_lower_loss_epoch_on_accuracy_tie(monkeypatch):
     saved = []
     monkeypatch.setattr(torch, "save", lambda sd, path: saved.append(path))
     losses = iter([2.0, 1.0, 1.5])
-    monkeypatch.setattr(train_vit, "_batch_stats", lambda logits, t, loss: (next(losses) if not loss.requires_grad
-                                                                              else 0.0, 2, 4))
+    monkeypatch.setattr(
+        train_vit, "_batch_stats", lambda logits, t, loss: (next(losses) if not loss.requires_grad else 0.0, 2, 4)
+    )
     with tempfile.TemporaryDirectory() as d:
-        _, best = train_vit.fit(model, [(x, y)], [(x, y)], {"epochs": 3, "lr": 1e-3}, torch.device("cpu"),
-                                lambda t: t, Path(d) / "b.pth")
+        _, best = train_vit.fit(
+            model, [(x, y)], [(x, y)], {"epochs": 3, "lr": 1e-3}, torch.device("cpu"), lambda t: t, Path(d) / "b.pth"
+        )
     assert best == 2  # equal val accuracy every epoch; epoch 2 has the lowest val loss
 
 
-def test_run_vit_channel_stats_uses_train_files_only_and_split_is_participant_disjoint(mat_dir, tmp_path,
-                                                                                       monkeypatch):
+def test_run_vit_channel_stats_uses_train_files_only_and_split_is_participant_disjoint(mat_dir, tmp_path, monkeypatch):
     from emg_gesture.data import extract_group_from_filename
 
     seen = {}
@@ -189,8 +219,19 @@ def test_run_vit_channel_stats_uses_train_files_only_and_split_is_participant_di
 
 def test_vit_scratch_seeds_aggregate(mat_dir, tmp_path):
     out = tmp_path / "runs"
-    argv = ["vit-scratch", "--task", "10gest", "--config-dir", str(CONFIGS), "--out-dir", str(out),
-            "--seeds", "1,2", "--set", f"data_dir={mat_dir}"]
+    argv = [
+        "vit-scratch",
+        "--task",
+        "10gest",
+        "--config-dir",
+        str(CONFIGS),
+        "--out-dir",
+        str(out),
+        "--seeds",
+        "1,2",
+        "--set",
+        f"data_dir={mat_dir}",
+    ]
     for item in (*TINY, "train.epochs=1"):
         argv += ["--set", item]
     assert main(argv) == 0
@@ -236,8 +277,9 @@ def test_scheduler_legacy_matches_previous_behaviour():
 
 
 def test_metrics_record_scheduler_mode(mat_dir, tmp_path):
-    run = _run("scratch", "10gest", mat_dir, tmp_path / "runs", "train.epochs=2",
-               "train.scheduler.legacy_epoch_units=true")
+    run = _run(
+        "scratch", "10gest", mat_dir, tmp_path / "runs", "train.epochs=2", "train.scheduler.legacy_epoch_units=true"
+    )
     m = json.loads((run / "metrics.json").read_text())
     assert m["scheduler"]["mode"] == "legacy_epoch_units"
     run = _run("scratch", "10gest", mat_dir, tmp_path / "runs2", "train.epochs=2")
@@ -252,8 +294,12 @@ def test_bad_tracking_uri_leaves_no_run_dir(mat_dir, tmp_path, monkeypatch):
     fake = types.ModuleType("mlflow")
     fake.set_tracking_uri = fake.set_experiment = lambda *a, **k: None
     monkeypatch.setitem(sys.modules, "mlflow", fake)
-    cfg = load_config(CONFIGS, "vit_scratch", "10gest",
-                      [f"data_dir={mat_dir}", *TINY, "tracking.enabled=true", "tracking.uri=/abs/path"])
+    cfg = load_config(
+        CONFIGS,
+        "vit_scratch",
+        "10gest",
+        [f"data_dir={mat_dir}", *TINY, "tracking.enabled=true", "tracking.uri=/abs/path"],
+    )
     out = tmp_path / "runs"
     with pytest.raises(ValueError, match="absolute"):
         train_vit.run_vit(cfg, "scratch", out)
@@ -271,8 +317,17 @@ RESUME = ["vit-scratch", "--task", "10gest", "--resume"]
 
 
 def _argv(mode, task, mat_dir, out, *extra):
-    argv = ["vit-" + mode, "--task", task, "--config-dir", str(CONFIGS), "--out-dir", str(out),
-            "--set", f"data_dir={mat_dir}"]
+    argv = [
+        "vit-" + mode,
+        "--task",
+        task,
+        "--config-dir",
+        str(CONFIGS),
+        "--out-dir",
+        str(out),
+        "--set",
+        f"data_dir={mat_dir}",
+    ]
     for item in (*TINY, *extra):
         argv += ["--set", item]
     return argv
@@ -337,8 +392,11 @@ def test_resume_after_crash_equals_uninterrupted_run(mat_dir, tmp_path, monkeypa
     monkeypatch.setattr(train_vit, "_restore", lambda *a, **k: restored.append(real_restore(*a, **k)) or restored[-1])
     assert main([*RESUME, str(run)]) == 0
     (prog,) = restored  # best_val / best_loss / best_epoch come back exactly as checkpointed
-    assert (prog.best_val, prog.best_loss, prog.best_epoch) == (saved["best_val"], saved["best_loss"],
-                                                              saved["best_epoch"])
+    assert (prog.best_val, prog.best_loss, prog.best_epoch) == (
+        saved["best_val"],
+        saved["best_loss"],
+        saved["best_epoch"],
+    )
     assert prog.best_epoch == ref["best_epoch"] and 0 < prog.best_val and prog.best_loss < math.inf
     _same_history(_history(run), _history(full))
     got = _metrics(run)
@@ -648,8 +706,7 @@ def test_autocast_wraps_train_val_and_predict(monkeypatch, tmp_path, precision, 
     assert len(seen) == 4  # 2 train batches + 2 validation batches
     train_vit.predict(model, loader, cpu, lambda t: t, precision)
     assert len(seen) == 6  # + 2 predict batches
-    assert all(k["enabled"] is enabled and k["device_type"] == "cpu" and k["dtype"] == torch.bfloat16
-               for k in seen)
+    assert all(k["enabled"] is enabled and k["device_type"] == "cpu" and k["dtype"] == torch.bfloat16 for k in seen)
     for p in model.parameters():  # autocast only: the master weights stay fp32
         assert p.dtype == torch.float32
 
@@ -688,8 +745,9 @@ def test_history_has_cost_columns_and_metrics_record_precision(mat_dir, tmp_path
     run = _run("scratch", "10gest", mat_dir, tmp_path / "runs")
     rows = _history(run)
     assert [*COST_COLUMNS] == list(rows[0])[-3:]
-    assert all(float(r["epoch_time_s"]) > 0 and r["peak_mem_mb"] == "" and r["peak_reserved_mb"] == ""
-               for r in rows)  # CPU: no memory figures
+    assert all(
+        float(r["epoch_time_s"]) > 0 and r["peak_mem_mb"] == "" and r["peak_reserved_mb"] == "" for r in rows
+    )  # CPU: no memory figures
     m = _metrics(run)
     assert m["precision"] == "fp32" and m["batch_size"] == 4  # TINY: batch_size=4, device=cpu, auto -> fp32
     assert m["scheduler"]["steps_per_epoch"] > 0
@@ -781,8 +839,9 @@ def _fit_tiny(tcfg, tmp_path):
 
     model = train_vit.build_vit("scratch", 3, TINY_MODEL)
     x, y = torch.randn(4, 3, 32, 32), torch.tensor([0, 1, 2, 0])
-    return train_vit.fit(model, [(x, y)], [(x, y)], {"lr": 1e-3, **tcfg}, torch.device("cpu"), lambda t: t,
-                         tmp_path / "b.pth")
+    return train_vit.fit(
+        model, [(x, y)], [(x, y)], {"lr": 1e-3, **tcfg}, torch.device("cpu"), lambda t: t, tmp_path / "b.pth"
+    )
 
 
 def test_early_stopping_stops_after_patience_epochs_without_improvement(monkeypatch, tmp_path):
@@ -799,8 +858,9 @@ def test_early_stopping_counts_only_is_better_improvements(monkeypatch, tmp_path
     assert best == 2 and len(hist) == 4
 
 
-@pytest.mark.parametrize("tcfg", [{}, {"early_stopping": None}, {"early_stopping": {}},
-                                  {"early_stopping": {"patience": None}}])
+@pytest.mark.parametrize(
+    "tcfg", [{}, {"early_stopping": None}, {"early_stopping": {}}, {"early_stopping": {"patience": None}}]
+)
 def test_early_stopping_is_off_by_default(monkeypatch, tmp_path, tcfg):
     _scripted_val(monkeypatch, [0.9, 0.5, 0.4, 0.3, 0.2])  # never improves after epoch 1
     hist, best = _fit_tiny({"epochs": 5, **tcfg}, tmp_path)
@@ -860,6 +920,38 @@ def test_resume_after_the_stopping_epoch_goes_straight_to_evaluation(mat_dir, tm
     assert trained == [] and m["stopped_early"] is True and m["stop_epoch"] == 2 and m["resumed_from_epoch"] == 2
 
 
+def test_patience_reached_on_the_last_epoch_is_not_an_early_stop(mat_dir, tmp_path, monkeypatch):
+    _scripted_val(monkeypatch, [0.9, 0.5, 0.4])  # 2 worse epochs, but epoch 3 is also the last one
+    run = _run("scratch", "10gest", mat_dir, tmp_path / "runs", "train.epochs=3", "train.early_stopping.patience=2")
+    m = _metrics(run)
+    assert m["stopped_early"] is False and m["stop_epoch"] is None and m["epochs"] == 3
+
+
+def test_resume_rejects_a_changed_model_revision(mat_dir, tmp_path, monkeypatch):
+    from emg_gesture.checkpoint import load_last, save_last
+
+    run = _crash_run(mat_dir, tmp_path / "crashed", monkeypatch, "_train_one_epoch", 2)
+    ckpt = load_last(run / "last.pth")
+    assert ckpt["meta"]["model_revision"] is None  # scratch has no pretrained revision
+    ckpt["meta"]["model_revision"] = SHA  # as if the checkpoint was made under a pinned revision
+    save_last(run / "last.pth", {k: v for k, v in ckpt.items() if k != "version"})
+    cfg = yaml.safe_load((run / "config.resolved.yaml").read_text())
+    with pytest.raises(train_vit.ResumeError, match=r"model_revision.*cannot be changed"):
+        train_vit.run_vit(cfg, "scratch", tmp_path / "x", resume_dir=run)
+
+
+def test_resume_tolerates_a_checkpoint_without_model_revision(mat_dir, tmp_path, monkeypatch, caplog):
+    from emg_gesture.checkpoint import load_last, save_last
+
+    run = _crash_run(mat_dir, tmp_path / "crashed", monkeypatch, "_train_one_epoch", 2)
+    ckpt = load_last(run / "last.pth")
+    del ckpt["meta"]["model_revision"]  # a checkpoint from before the key existed
+    save_last(run / "last.pth", {k: v for k, v in ckpt.items() if k != "version"})
+    with caplog.at_level("WARNING", logger="emg_gesture"):
+        assert main([*RESUME, str(run)]) == 0
+    assert "no model_revision" in caplog.text
+
+
 def test_fit_trains_the_bare_single_device_model(monkeypatch, tmp_path):
     import torch
 
@@ -872,8 +964,9 @@ def test_fit_trains_the_bare_single_device_model(monkeypatch, tmp_path):
     monkeypatch.setattr(train_vit, "_train_one_epoch", lambda tr, loader: seen.append(tr.model) or real(tr, loader))
     model = train_vit.build_vit("scratch", 3, TINY_MODEL)
     x, y = torch.randn(4, 3, 32, 32), torch.tensor([0, 1, 2, 0])
-    train_vit.fit(model, [(x, y)], [(x, y)], {"epochs": 1, "lr": 1e-3}, torch.device("cpu"), lambda t: t,
-                  tmp_path / "b.pth")
+    train_vit.fit(
+        model, [(x, y)], [(x, y)], {"epochs": 1, "lr": 1e-3}, torch.device("cpu"), lambda t: t, tmp_path / "b.pth"
+    )
     assert seen == [model] and isinstance(seen[0], torch.nn.Module) and type(seen[0]).__name__ != "DataParallel"
 
 
@@ -999,11 +1092,10 @@ def _spy_pretrained(monkeypatch):
 
 def test_revision_is_passed_to_the_model_and_the_image_processor(monkeypatch):
     calls, sentinel = _spy_pretrained(monkeypatch)
-    cfg = {"pretrained": True, "name": "google/vit-base-patch16-224-in21k",
-           "revision": SHA, "image_size": 224}
+    cfg = {"pretrained": True, "name": "google/vit-base-patch16-224-in21k", "revision": SHA, "image_size": 224}
     assert train_vit.build_vit("google", 4, cfg) is sentinel
     train_vit.make_preprocessor("google", cfg)
-    (name, kw), = calls["model"]
+    ((name, kw),) = calls["model"]
     assert kw == {"revision": SHA, "num_labels": 4} and name == cfg["name"]
     assert calls["proc"] == [(cfg["name"], {"revision": SHA})]
     assert cfg["revision"] == SHA  # the caller's dict is not consumed
@@ -1019,6 +1111,28 @@ def test_pretrained_without_a_revision_is_an_error(monkeypatch):
     assert calls == {"model": [], "proc": []}  # nothing was downloaded
 
 
+@pytest.mark.parametrize("bad", ["main", "v1.0", SHA[:39], SHA + "0", SHA.upper(), "g" * 40, 12345, " " + SHA])
+def test_a_revision_that_is_not_a_full_hex_sha_is_rejected(monkeypatch, bad):
+    calls, _ = _spy_pretrained(monkeypatch)
+    cfg = {"pretrained": True, "revision": bad}
+    with pytest.raises(ValueError, match="40-character"):
+        train_vit.build_vit("google", 4, cfg)
+    with pytest.raises(ValueError, match="40-character"):
+        train_vit.make_preprocessor("google", cfg)
+    assert calls == {"model": [], "proc": []}
+
+
+@pytest.mark.parametrize("bad", ["main", SHA[:39], SHA.upper(), None])
+def test_model_revision_never_returns_an_unvalidated_value(bad):
+    from emg_gesture.vit_model import model_revision
+
+    assert model_revision("google", {"pretrained": True, "revision": SHA}) == SHA
+    assert model_revision("scratch", {"revision": bad}) is None
+    assert model_revision("google", {"pretrained": False, "revision": bad}) is None
+    with pytest.raises(ValueError, match="40-character"):
+        model_revision("google", {"pretrained": True, "revision": bad})
+
+
 def test_random_init_needs_no_revision_and_never_downloads(monkeypatch):
     calls, _ = _spy_pretrained(monkeypatch)
     cfg = {**TINY_MODEL, "pretrained": False}
@@ -1032,10 +1146,33 @@ def test_metrics_record_the_model_revision(mat_dir, tmp_path, monkeypatch):
     from emg_gesture import vit_model
 
     seen = []
-    monkeypatch.setattr(train_vit, "build_vit", lambda mode, n, cfg: seen.append(cfg.get("revision"))
-                        or vit_model.build_vit("scratch", n, TINY_MODEL))
+    monkeypatch.setattr(
+        train_vit,
+        "build_vit",
+        lambda mode, n, cfg: seen.append(cfg.get("revision")) or vit_model.build_vit("scratch", n, TINY_MODEL),
+    )
     monkeypatch.setattr(train_vit, "make_preprocessor", lambda mode, cfg: lambda x: x)
     run = _run("google", "10gest", mat_dir, tmp_path / "runs", "model.pretrained=true", f"model.revision={SHA}")
     assert _metrics(run)["model_revision"] == SHA and seen == [SHA]
     run2 = _run("google", "10gest", mat_dir, tmp_path / "runs2", "model.pretrained=false")
     assert _metrics(run2)["model_revision"] is None
+
+
+def test_vit_channel_count_mismatch_fails_before_any_run_directory(mat_dir, tmp_path):
+    argv = [
+        "vit-scratch",
+        "--task",
+        "10gest",
+        "--config-dir",
+        str(CONFIGS),
+        "--out-dir",
+        str(tmp_path / "runs"),
+        "--set",
+        f"data_dir={mat_dir}",
+        *[x for t in TINY for x in ("--set", t)],
+        "--set",
+        "expected_channels=28",
+    ]
+    with pytest.raises(ValueError, match="convert with --channels"):
+        main(argv)
+    assert not (tmp_path / "runs").exists() or not any((tmp_path / "runs").iterdir())

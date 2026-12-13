@@ -9,7 +9,7 @@ import yaml
 from emg_gesture.cli import main
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
-COMMON = ["target_length=40"]
+COMMON = ["target_length=40", "expected_channels=4"]
 TINY_VIT = ["model.hidden_size=16", "model.num_hidden_layers=1", "model.num_attention_heads=2",
             "model.intermediate_size=32", "model.image_size=16", "model.patch_size=8",
             "model.pretrained=false", "model.spectrogram.nperseg=8", "train.epochs=1",

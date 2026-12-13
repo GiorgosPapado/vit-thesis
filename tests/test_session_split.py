@@ -72,7 +72,7 @@ def test_cli_session_metrics(tmp_path):
     out = tmp_path / "runs"
     assert main(["svm", "--task", "10gest", "--split", "session", "--config-dir", str(CONFIGS),
                  "--out-dir", str(out), "--set", f"data_dir={data}", "--set", "target_length=40",
-                 "--set", "svm.pca_components=5"]) == 0
+                 "--set", "expected_channels=4", "--set", "svm.pca_components=5"]) == 0
     (run,) = list(out.iterdir())
     m = json.loads((run / "metrics.json").read_text())
     assert m["split_mode"] == "session" and m["train_sessions"] == [1, 2] and m["test_sessions"] == [3]
@@ -95,7 +95,7 @@ def test_cli_session_seeds_aggregate_records_split(tmp_path):
     data, out = _session_dir(tmp_path), tmp_path / "runs"
     assert main(["svm", "--task", "10gest", "--split", "session", "--seeds", "1,2", "--config-dir", str(CONFIGS),
                  "--out-dir", str(out), "--set", f"data_dir={data}", "--set", "target_length=40",
-                 "--set", "svm.pca_components=5"]) == 0
+                 "--set", "expected_channels=4", "--set", "svm.pca_components=5"]) == 0
     (agg,) = [p for p in out.iterdir() if "aggregate" in p.name]
     a = json.loads((agg / "aggregate.json").read_text())
     assert a["split_mode"] == "session" and a["generalises_to_new_subjects"] is False
@@ -108,7 +108,7 @@ def test_cli_session_split_needs_all_sessions(tmp_path):
     with pytest.raises(ValueError, match="no files for train sessions"):
         main(["svm", "--task", "10gest", "--split", "session", "--config-dir", str(CONFIGS),
               "--out-dir", str(tmp_path / "runs"), "--set", f"data_dir={data}", "--set", "target_length=40",
-              "--set", "svm.pca_components=5"])
+                 "--set", "expected_channels=4", "--set", "svm.pca_components=5"])
 
 
 def test_generalises_to_new_subjects_flag():

@@ -86,7 +86,7 @@ def test_scratch_run_spectrogram(mat_dir, tmp_path):
     sets = [f"data_dir={mat_dir}", "model.image_size=16", "model.patch_size=8", "model.hidden_size=16",
             "model.num_attention_heads=2", "model.num_hidden_layers=1", "model.intermediate_size=32",
             "model.pretrained=false", "model.input_repr=spectrogram", "train.epochs=1", "train.batch_size=4",
-            "device=cpu", "target_length=40"]
+            "device=cpu", "target_length=40", "expected_channels=4"]
     for s in sets:
         argv += ["--set", s]
     assert main(argv) == 0

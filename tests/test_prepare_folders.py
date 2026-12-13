@@ -1,5 +1,8 @@
 """Tests for scripts/prepare_folders.py on a tiny synthetic tree."""
+
+import errno
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -81,3 +84,63 @@ def test_all_creates_every_folder(src, tmp_path):
     dest = tmp_path / "out"
     assert pf.main(["--source-dir", str(src), "--dest-dir", str(dest)]) == 0
     assert {p.name for p in dest.iterdir()} == {t.folder for t in pf.TASKS.values()}
+
+
+def test_link_hardlinks_instead_of_copying(src, tmp_path):
+    dest = tmp_path / "out"
+    assert pf.main(["--source-dir", str(src), "--dest-dir", str(dest), "--task", "5gest", "--link"]) == 0
+    out = dest / "s1_s2_s3_matfiles_5gest"
+    names = sorted(p.name for p in out.iterdir())
+    assert len(names) == 4 * 3 * 3
+    assert all((out / n).samefile(src / n) for n in names)
+    assert all(os.stat(out / n).st_nlink >= 2 for n in names)
+
+
+def test_default_still_copies(src, tmp_path):
+    dest = tmp_path / "out"
+    assert pf.main(["--source-dir", str(src), "--dest-dir", str(dest), "--task", "5gest"]) == 0
+    name = "session3_participant1_gesture5_trial1.mat"
+    assert not (dest / "s1_s2_s3_matfiles_5gest" / name).samefile(src / name)
+
+
+def test_link_dry_run_creates_nothing(src, tmp_path, capsys):
+    dest = tmp_path / "out"
+    assert pf.main(["--source-dir", str(src), "--dest-dir", str(dest), "--dry-run", "--link"]) == 0
+    assert not dest.exists() and "(dry run)" in capsys.readouterr().out
+
+
+def test_link_force_replaces_existing_files(src, tmp_path):
+    dest = tmp_path / "out"
+    args = ["--source-dir", str(src), "--dest-dir", str(dest), "--task", "5gest", "--link"]
+    assert pf.main(args) == 0
+    assert pf.main(args) == 1  # non-empty destination
+    assert pf.main([*args, "--force"]) == 0
+    d = dest / "s1_s2_s3_matfiles_5gest"
+    for f in pf.select_files(src, "5gest"):
+        assert (d / f.name).samefile(f)  # replaced by a fresh hardlink, not left stale
+    assert not list(d.glob("*.linktmp"))
+    stale = d / pf.select_files(src, "5gest")[0].name
+    stale.unlink()
+    stale.write_bytes(b"stale regular file")  # a leftover non-link file is replaced too
+    assert pf.main([*args, "--force"]) == 0
+    assert stale.samefile(pf.select_files(src, "5gest")[0])
+
+
+def test_copy_force_over_hardlinked_files_does_not_raise(src, tmp_path):
+    dest = tmp_path / "out"
+    base = ["--source-dir", str(src), "--dest-dir", str(dest), "--task", "5gest"]
+    assert pf.main([*base, "--link"]) == 0
+    assert pf.main([*base, "--force"]) == 0  # copy over hardlinks: unlink first, no SameFileError
+    first = pf.select_files(src, "5gest")[0]
+    assert not (dest / "s1_s2_s3_matfiles_5gest" / first.name).samefile(first)
+
+
+def test_link_across_volumes_gives_a_clear_error(src, tmp_path, monkeypatch, capsys):
+    def cross_volume(a, b):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(pf.os, "link", cross_volume)
+    args = ["--source-dir", str(src), "--dest-dir", str(tmp_path / "out"), "--task", "5gest", "--link"]
+    assert pf.main(args) == 1
+    err = capsys.readouterr().err
+    assert "same volume" in err and "drop --link" in err

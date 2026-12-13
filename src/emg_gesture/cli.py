@@ -14,6 +14,7 @@ import numpy as np
 import yaml
 
 from .data import (
+    check_expected_channels,
     extract_group_from_filename,
     extract_label_from_filename,
     list_mat_files,
@@ -104,7 +105,7 @@ def _svm_fit_eval(cfg, pipe, X_train, y_train, X_test, cv, cv_groups):
     if grid_search:
         svm_config = {"pca_components": svm_config["pca_components"], "grid": extra["grid"]}
     fields = {
-        "svm_uses_full_window": True,  # unlike the ViT input, which is truncated to 3x224x224 values
+        "svm_uses_full_window": True,  # whole window (the ViT input is decimated to fit)
         "svm_hyperparameters": hyper,
         **extra,
         "svm_config": svm_config,
@@ -138,6 +139,18 @@ def run_features(cfg: dict, out_dir="runs") -> Path:
     return _run_sklearn(cfg, out_dir, "features", features_pipeline, _features_fit_eval, "features")
 
 
+def _load_rows(files, idx, target_length: int) -> np.ndarray:
+    """The flattened windows of ``files[i] for i in idx`` as one preallocated float32 matrix (no list of
+    per-file arrays, so peak memory is the matrix itself)."""
+    rows = None
+    for k, i in enumerate(idx):
+        row = load_flattened(files[i], target_length)
+        if rows is None:
+            rows = np.empty((len(idx), row.size), dtype=np.float32)
+        rows[k] = row
+    return rows if rows is not None else np.empty((0, 0), dtype=np.float32)
+
+
 def _run_sklearn(cfg, out_dir, method, build_pipeline, fit_eval, title_name) -> Path:
     """Shared sklearn run: load, split, CV, test eval and artifacts (config, metrics, confusion, per-class)."""
     import matplotlib
@@ -155,6 +168,7 @@ def _run_sklearn(cfg, out_dir, method, build_pipeline, fit_eval, title_name) -> 
     files = list_mat_files(cfg["data_dir"])
     if not files:
         raise FileNotFoundError(f"no .mat files under {cfg['data_dir']!r}")
+    check_expected_channels(files[0], cfg.get("expected_channels"))
     parse = extract_label_from_filename if label_kind == "gesture" else extract_group_from_filename
     labels = [parse(f) for f in files]
     if any(lab is None for lab in labels):
@@ -169,8 +183,8 @@ def _run_sklearn(cfg, out_dir, method, build_pipeline, fit_eval, title_name) -> 
         files, labels, mode=cfg["split"], test_size=cfg["test_size"], val_size=0.0, seed=seed,
         stratify=cfg.get("stratify", True), train_sessions=cfg.get("train_sessions", (1, 2)),
         test_sessions=cfg.get("test_sessions", (3,)), val_sessions=None)
-    X_train = np.array([load_flattened(files[i], cfg["target_length"]) for i in train_idx])
-    X_test = np.array([load_flattened(files[i], cfg["target_length"]) for i in test_idx])
+    X_train = _load_rows(files, train_idx, cfg["target_length"])
+    X_test = _load_rows(files, test_idx, cfg["target_length"])
     y_train, y_test = labels[train_idx], labels[test_idx]
     n_channels = X_train.shape[1] // cfg["target_length"]
 

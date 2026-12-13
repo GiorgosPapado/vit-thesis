@@ -57,8 +57,9 @@ def spectrogram_image(data: np.ndarray, size: int, params=None) -> np.ndarray:
     p = {**DEFAULT_SPECTROGRAM, **(params or {})}
     n_time, n_ch = data.shape
     nperseg, noverlap = _stft_params(p, n_time)
-    _, _, z = stft(data.astype(np.float64), nperseg=nperseg, noverlap=noverlap, axis=0, boundary="zeros",
-                   padded=True)  # (freq, channels, frames)
+    _, _, z = stft(
+        data.astype(np.float64), nperseg=nperseg, noverlap=noverlap, axis=0, boundary="zeros", padded=True
+    )  # (freq, channels, frames)
     mag = np.abs(z)
     if p.get("log", True):
         mag = np.log1p(mag)
@@ -112,12 +113,20 @@ def decimate_time(data: np.ndarray, factor: int) -> np.ndarray:
     try:
         return decimate(data, factor, axis=0)
     except ValueError as exc:
-        raise ValueError(f"target_length={data.shape[0]} is too short to decimate by {factor} "
-                         f"(anti-aliasing filter: {exc}); use a longer window or model.decimate=1") from exc
+        raise ValueError(
+            f"target_length={data.shape[0]} is too short to decimate by {factor} "
+            f"(anti-aliasing filter: {exc}); use a longer window or model.decimate=1"
+        ) from exc
 
 
-def load_sample(filepath: str, target_length: int, image_shape=None, input_repr: str = "flatten",
-                spectrogram=None, decimate: int = 1) -> np.ndarray:
+def load_sample(
+    filepath: str,
+    target_length: int,
+    image_shape=None,
+    input_repr: str = "flatten",
+    spectrogram=None,
+    decimate: int = 1,
+) -> np.ndarray:
     """Load one file, zero NaN/inf, pad/truncate time to ``target_length``.
 
     Returns (channels, time). If ``image_shape`` (e.g. VIT_IMAGE_SHAPE) is given, the
@@ -143,8 +152,15 @@ def load_sample(filepath: str, target_length: int, image_shape=None, input_repr:
     return flat.reshape(image_shape)
 
 
-def image_input_report(filepath: str, target_length: int, image_shape=VIT_IMAGE_SHAPE,
-                       input_repr: str = "flatten", spectrogram=None, decimate: int = 1, fs=None) -> dict:
+def image_input_report(
+    filepath: str,
+    target_length: int,
+    image_shape=VIT_IMAGE_SHAPE,
+    input_repr: str = "flatten",
+    spectrogram=None,
+    decimate: int = 1,
+    fs=None,
+) -> dict:
     """How much of a (target_length, channels) window fits into ``image_shape`` (see :func:`load_sample`).
 
     ``load_sample`` decimates the window in time by ``decimate``, flattens it row-major (time-major) and
@@ -161,30 +177,57 @@ def image_input_report(filepath: str, target_length: int, image_shape=VIT_IMAGE_
     if input_repr == "spectrogram":
         sp = {**DEFAULT_SPECTROGRAM, **(spectrogram or {})}
         nperseg, noverlap = _stft_params(sp, target_length)
-        return {"input_repr": "spectrogram", "window_shape_time_channels": [int(target_length), n_channels],
-                "image_shape": list(image_shape), "window_values": int(n_values),
-                "image_values": int(np.prod(image_shape)), "retained_fraction": None,
-                "time_covered": 1.0, "truncated": False, "padded": False,
-                "decimate": 1, "decimate_ignored": decimate != 1, "effective_fs": fs,
-                "nperseg": nperseg, "noverlap": noverlap, "n_frequency_bins": nperseg // 2 + 1,
-                "channel_grouping": "3 contiguous channel groups averaged (channel identity not preserved)",
-                "spectrogram": sp, "svm_uses_full_window": True}
+        return {
+            "input_repr": "spectrogram",
+            "window_shape_time_channels": [int(target_length), n_channels],
+            "image_shape": list(image_shape),
+            "window_values": int(n_values),
+            "image_values": int(np.prod(image_shape)),
+            "retained_fraction": None,
+            "time_covered": 1.0,
+            "truncated": False,
+            "padded": False,
+            "decimate": 1,
+            "decimate_ignored": decimate != 1,
+            "effective_fs": fs,
+            "nperseg": nperseg,
+            "noverlap": noverlap,
+            "n_frequency_bins": nperseg // 2 + 1,
+            "channel_grouping": "3 contiguous channel groups averaged (channel identity not preserved)",
+            "spectrogram": sp,
+            "svm_uses_full_window": True,
+        }
     capacity = int(np.prod(image_shape))
     n_time = -(-target_length // decimate)  # ceil: the length scipy.signal.decimate returns
     n_input = n_time * n_channels  # values after decimation = what is flattened into the image
     kept_time = min(n_time, capacity // n_channels)
-    return {"input_repr": "flatten", "window_shape_time_channels": [int(target_length), n_channels],
-            "image_shape": list(image_shape), "window_values": int(n_values), "input_values": int(n_input),
-            "image_values": capacity, "decimate": decimate,
-            "effective_fs": None if fs is None else float(fs) / decimate,
-            "retained_fraction": float(min(1.0, capacity / n_input)), "retained_time_samples": int(kept_time),
-            "time_covered": float(kept_time / n_time),
-            "truncated": bool(n_input > capacity), "padded": bool(n_input < capacity),
-            "svm_uses_full_window": True}
+    return {
+        "input_repr": "flatten",
+        "window_shape_time_channels": [int(target_length), n_channels],
+        "image_shape": list(image_shape),
+        "window_values": int(n_values),
+        "input_values": int(n_input),
+        "image_values": capacity,
+        "decimate": decimate,
+        "effective_fs": None if fs is None else float(fs) / decimate,
+        "retained_fraction": float(min(1.0, capacity / n_input)),
+        "retained_time_samples": int(kept_time),
+        "time_covered": float(kept_time / n_time),
+        "truncated": bool(n_input > capacity),
+        "padded": bool(n_input < capacity),
+        "svm_uses_full_window": True,
+    }
 
 
-def channel_stats(files, target_length: int, image_shape=None, eps: float = 1e-8, input_repr: str = "flatten",
-                  spectrogram=None, decimate: int = 1):
+def channel_stats(
+    files,
+    target_length: int,
+    image_shape=None,
+    eps: float = 1e-8,
+    input_repr: str = "flatten",
+    spectrogram=None,
+    decimate: int = 1,
+):
     """Per-channel mean/std (axis 0 of ``load_sample`` output). Use TRAIN files only.
 
     Channels with std < eps get std 1 (zero-std guard).
@@ -208,8 +251,30 @@ def channel_stats(files, target_length: int, image_shape=None, eps: float = 1e-8
 
 
 def load_flattened(filepath: str, target_length: int) -> np.ndarray:
-    """SVM input: the padded/truncated (time, channels) window flattened row-major."""
-    return load_sample(filepath, target_length).T.flatten()
+    """SVM input: the padded/truncated (time, channels) window flattened row-major, as float32 (half the RAM)."""
+    return load_sample(filepath, target_length).T.flatten().astype(np.float32, copy=False)
+
+
+def check_expected_channels(filepath: str, expected) -> None:
+    """Raise ``ValueError`` when the .mat file does not have ``expected`` channels (``None`` = no check).
+
+    Reads only the variable's shape (``scipy.io.whosmat``), not the signal.
+    """
+    if expected is None:
+        return
+    shapes = {name: shape for name, shape, _ in sio.whosmat(filepath)}
+    if MAT_KEY not in shapes:
+        raise ValueError(f"{filepath} has no {MAT_KEY!r} variable")
+    shape = shapes[MAT_KEY]
+    if len(shape) != 2:
+        raise ValueError(f"{filepath}: {MAT_KEY!r} must be a 2-D (time, channels) array, got shape {tuple(shape)}")
+    n_channels = int(shape[1])
+    if n_channels != int(expected):
+        raise ValueError(
+            f"{filepath} has {n_channels} channels but expected_channels={expected}: convert with --channels "
+            "(scripts/convert_dat_to_mat.py) to keep the selected channels, or override it with "
+            "--set expected_channels=<n> (null turns the check off)"
+        )
 
 
 def remap_labels(labels, classes=None):
@@ -232,8 +297,7 @@ def remap_labels(labels, classes=None):
 def _stratified_random(idx, labels, test_size, val_size, seed):
     trainval, test = train_test_split(idx, test_size=test_size, random_state=seed, stratify=labels[idx])
     if val_size > 0:
-        train, val = train_test_split(trainval, test_size=val_size, random_state=seed,
-                                      stratify=labels[trainval])
+        train, val = train_test_split(trainval, test_size=val_size, random_state=seed, stratify=labels[trainval])
     else:
         train, val = trainval, idx[:0]
     return train, val, test
@@ -264,8 +328,10 @@ def _session_split(files, y, val_size, seed, train_sessions, test_sessions, info
     trainval = np.flatnonzero(np.isin(sess, train_sessions))
     test = np.flatnonzero(np.isin(sess, test_sessions))
     if len(trainval) == 0 or len(test) == 0:
-        raise ValueError(f"session split: no files for train sessions {train_sessions} or test sessions "
-                         f"{test_sessions} (found sessions {sorted(set(sess.tolist()))})")
+        raise ValueError(
+            f"session split: no files for train sessions {train_sessions} or test sessions "
+            f"{test_sessions} (found sessions {sorted(set(sess.tolist()))})"
+        )
     info["val_split"] = "none"
     if val_sessions:
         val_sessions = sorted({int(k) for k in val_sessions})
@@ -278,10 +344,12 @@ def _session_split(files, y, val_size, seed, train_sessions, test_sessions, info
         info["val_split"], info["val_sessions"] = "session_holdout", val_sessions
     elif val_size > 0:
         info["val_split"] = "random_per_file"
-        log.warning("Session split: validation is a random per-file fraction of sessions %s, so sibling "
-                    "repetitions are in both train and validation; validation accuracy is optimistic and "
-                    "checkpoint selection is weak. Set val_sessions to hold out a whole session instead.",
-                    train_sessions)
+        log.warning(
+            "Session split: validation is a random per-file fraction of sessions %s, so sibling "
+            "repetitions are in both train and validation; validation accuracy is optimistic and "
+            "checkpoint selection is weak. Set val_sessions to hold out a whole session instead.",
+            train_sessions,
+        )
         strat = None
         if y is not None:
             _, counts = np.unique(y[trainval], return_counts=True)
@@ -307,9 +375,18 @@ def _session_split(files, y, val_size, seed, train_sessions, test_sessions, info
     return train, val, test
 
 
-def split_files_info(files, labels=None, mode: str = "grouped", test_size: float = 0.2,
-                     val_size: float = 0.2, seed: int = 42, stratify=None,
-                     train_sessions=(1, 2), test_sessions=(3,), val_sessions=None):
+def split_files_info(
+    files,
+    labels=None,
+    mode: str = "grouped",
+    test_size: float = 0.2,
+    val_size: float = 0.2,
+    seed: int = 42,
+    stratify=None,
+    train_sessions=(1, 2),
+    test_sessions=(3,),
+    val_sessions=None,
+):
     """Split into (train, val, test) index arrays plus an info dict.
 
     mode 'random': per-file train_test_split, stratified by label unless ``stratify`` is False
@@ -328,11 +405,18 @@ def split_files_info(files, labels=None, mode: str = "grouped", test_size: float
     files = list(files)
     idx = np.arange(len(files))
     y = None if labels is None else np.asarray(labels)
-    info = {"mode": mode, "stratified": False, "stratify_fallback_reason": None, "missing_classes": {},
-            "train_sessions": None, "test_sessions": None, "val_split": None, "val_sessions": None}
+    info = {
+        "mode": mode,
+        "stratified": False,
+        "stratify_fallback_reason": None,
+        "missing_classes": {},
+        "train_sessions": None,
+        "test_sessions": None,
+        "val_split": None,
+        "val_sessions": None,
+    }
     if mode == "session":
-        return (*_session_split(files, y, val_size, seed, train_sessions, test_sessions, info,
-                                              val_sessions), info)
+        return (*_session_split(files, y, val_size, seed, train_sessions, test_sessions, info, val_sessions), info)
     if mode == "random":
         out = None
         if stratify is not False:
@@ -367,8 +451,11 @@ def split_files_info(files, labels=None, mode: str = "grouped", test_size: float
         raise ValueError("could not parse a participant id from every filename")
     trainval, test = next(GroupShuffleSplit(1, test_size=test_size, random_state=seed).split(idx, y, groups))
     if val_size > 0:
-        rel_tr, rel_va = next(GroupShuffleSplit(1, test_size=val_size, random_state=seed).split(
-            trainval, None if y is None else y[trainval], groups[trainval]))
+        rel_tr, rel_va = next(
+            GroupShuffleSplit(1, test_size=val_size, random_state=seed).split(
+                trainval, None if y is None else y[trainval], groups[trainval]
+            )
+        )
         train, val = trainval[rel_tr], trainval[rel_va]
     else:
         train, val = trainval, idx[:0]
@@ -383,17 +470,31 @@ def split_files_info(files, labels=None, mode: str = "grouped", test_size: float
             missing = sorted(allc - set(y[sub].tolist()))
             if missing:
                 info["missing_classes"][name] = [int(m) for m in missing]
-                log.warning("Grouped split: class(es) %s absent from the %s split (few participants); "
-                            "metrics on it are not comparable across classes.", missing, name)
+                log.warning(
+                    "Grouped split: class(es) %s absent from the %s split (few participants); "
+                    "metrics on it are not comparable across classes.",
+                    missing,
+                    name,
+                )
     return train, val, test, info
 
 
-def split_files(files, labels=None, mode: str = "grouped", test_size: float = 0.2,
-                val_size: float = 0.2, seed: int = 42, stratify=None,
-                train_sessions=(1, 2), test_sessions=(3,), val_sessions=None):
+def split_files(
+    files,
+    labels=None,
+    mode: str = "grouped",
+    test_size: float = 0.2,
+    val_size: float = 0.2,
+    seed: int = 42,
+    stratify=None,
+    train_sessions=(1, 2),
+    test_sessions=(3,),
+    val_sessions=None,
+):
     """:func:`split_files_info` without the info dict: returns (train, val, test) index arrays."""
-    return split_files_info(files, labels, mode, test_size, val_size, seed, stratify,
-                            train_sessions, test_sessions, val_sessions)[:3]
+    return split_files_info(
+        files, labels, mode, test_size, val_size, seed, stratify, train_sessions, test_sessions, val_sessions
+    )[:3]
 
 
 def split_report(labels, train, val, test, info: dict) -> dict:
@@ -426,8 +527,17 @@ class EMGDataset:
     ``norm_stats`` = (mean, std) from :func:`channel_stats` on the training files.
     """
 
-    def __init__(self, files, labels, target_length: int, norm_stats=None, image_shape=None,
-                 input_repr: str = "flatten", spectrogram=None, decimate: int = 1):
+    def __init__(
+        self,
+        files,
+        labels,
+        target_length: int,
+        norm_stats=None,
+        image_shape=None,
+        input_repr: str = "flatten",
+        spectrogram=None,
+        decimate: int = 1,
+    ):
         if len(files) != len(labels):
             raise ValueError("files and labels differ in length")
         self.files = list(files)
@@ -441,8 +551,9 @@ class EMGDataset:
         return len(self.files)
 
     def __getitem__(self, idx):
-        x = load_sample(self.files[idx], self.target_length, self.image_shape, self.input_repr, self.spectrogram,
-                        self.decimate)
+        x = load_sample(
+            self.files[idx], self.target_length, self.image_shape, self.input_repr, self.spectrogram, self.decimate
+        )
         if self.norm_stats is not None:
             mean, std = self.norm_stats
             shape = (-1,) + (1,) * (x.ndim - 1)

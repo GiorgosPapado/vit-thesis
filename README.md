@@ -11,9 +11,10 @@ Code for my MSc thesis, *Vision Transformer for Gesture Recognition from EMG Sig
 ```
 src/emg_gesture/   EMG package: data loading, splits, SVM, ViT training, evaluation, CLI (`emg-gesture`)
 configs/           YAML configs: base.yaml < svm.yaml / vit_google.yaml / vit_scratch.yaml < task/<task>.yaml
-scripts/           convert_dat_to_mat.py: GRABMyo WFDB (.dat/.hea) -> flat .mat folder; prepare_folders.py: builds the per-task dataset folders from it
+scripts/           convert_dat_to_mat.py: GRABMyo WFDB (.dat/.hea) -> flat float32 .mat folder; inspect_channels.py: per-channel std of raw records (to choose the 28 channels); prepare_folders.py: builds the per-task dataset folders from it (copy, or `--link` hardlinks)
 tests/             pytest suite (torch-dependent tests skip when torch is not installed; CI requires them)
-03_experiments/    remaining EMG notebooks (PCA search, MLflow plotting, max-samples reproduction); the other experiment notebooks were removed, see tag `pre-cleanup`
+03_experiments/    EMG notebooks kept in the tree (PCA search, MLflow plotting, max-samples reproduction)
+legacy/            reference copy of the original thesis notebooks (`legacy/original_notebooks/`); not built or tested; the removed captioning notebooks are in tag `pre-cleanup`
 thesis-era-pins.txt   thesis-era pinned direct dependencies (EMG + torch only; unverified)
 ```
 
@@ -26,7 +27,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,torch,tracking]"
 ```
 
-Extras: `torch` (torch, transformers; **required** for the `vit-google` / `vit-scratch` commands), `convert` (wfdb; only for `scripts/convert_dat_to_mat.py`), `tracking` (mlflow; needed only for MLflow tracking and `mlflow_plotting.ipynb`), `dev` (pytest, ruff). The SVM baseline needs only the core install. Without the `torch` extra the ViT tests are skipped, not run.
+Extras: `torch` (torch, transformers; **required** for the `vit-google` / `vit-scratch` commands), `convert` (wfdb; only for `scripts/convert_dat_to_mat.py` and `scripts/inspect_channels.py`), `tracking` (mlflow; needed only for MLflow tracking and `mlflow_plotting.ipynb`), `dev` (pytest, ruff). The SVM baseline needs only the core install. Without the `torch` extra the ViT tests are skipped, not run.
 
 **Supported Python and the two install paths**
 
@@ -64,14 +65,16 @@ Participant-label tasks cannot be split by participant, hence the forced random 
    python scripts/convert_dat_to_mat.py --source-dir RAW --dest-dir SRC --flatten [--channels 0,1,2] [--force]
    ```
 
-   The base file name is kept; with `--flatten` all files go into `SRC` directly (two records with the same base name are an error), without it the relative folder layout is mirrored (but `prepare_folders.py` needs the flat layout). Channel indices must be unique and within the channel count, all records must have the same channel count, NaNs are reported per record, existing `.mat` files are not overwritten without `--force`, and `SRC/manifest.json` records fs, units, sig_name, channels and the number of records. So the `session<k>`, `participant<k>`, `gesture<k>`, `trial<k>` tokens survive. Assumption: the raw records are named like `session1_participant1_gesture1_trial1` (the naming `scripts/prepare_folders.py` and the CLI expect); if the raw tree names differ, rename the files or adjust before step 1. Files without a `.hea` header are skipped. `--channels` takes 0-based indices; without it all channels of the record are kept (the thesis used 28 of 32, which this script does not select for you). Not run on real GRABMyo files.
+   Before converting, run `python scripts/inspect_channels.py --source-dir RAW --n-records 20` (JSON on stdout, nothing written: per-channel index, `sig_name`, pooled std, near-zero-variance flags) to pick the 4 unused channels, then pass the 28 kept indices to `--channels`. The `.mat` files are written as float32 (`manifest.json` records `dtype`, `dropped_channels` as index/name pairs and `source_version` from the optional `--source-version`). The base file name is kept; with `--flatten` all files go into `SRC` directly (two records with the same base name are an error), without it the relative folder layout is mirrored (but `prepare_folders.py` needs the flat layout). Channel indices must be unique and within the channel count, all records must have the same channel count, NaNs are reported per record, existing `.mat` files are not overwritten without `--force`, and `SRC/manifest.json` records fs, units, sig_name, channels and the number of records. So the `session<k>`, `participant<k>`, `gesture<k>`, `trial<k>` tokens survive. Assumption: the raw records are named like `session1_participant1_gesture1_trial1` (the naming `scripts/prepare_folders.py` and the CLI expect); if the raw tree names differ, rename the files or adjust before step 1. Files without a `.hea` header are skipped. `--channels` takes 0-based indices; without it all channels of the record are kept (the thesis used 28 of 32, which this script does not select for you). Not run on real GRABMyo files.
 
 1. Create the task folders from the raw dataset (try `--dry-run` first):
 
    ```bash
    python scripts/prepare_folders.py --source-dir SRC --dest-dir DATA --task all --dry-run
-   python scripts/prepare_folders.py --source-dir SRC --dest-dir DATA --task all
+   python scripts/prepare_folders.py --source-dir SRC --dest-dir DATA --task all   # add --link to hardlink instead of copy (same volume)
    ```
+
+   `--link` saves disk but the task folders then share data with `SRC`: treat the files as read-only, and do not re-convert into `SRC` afterwards (the converter, with `--force`, unlinks each file before writing, so the task folders would keep the old data).
 
 2. For each task `T` in `10gest 5gest 17participants 10part 5part`, run the three models:
 
@@ -86,6 +89,8 @@ Participant-label tasks cannot be split by participant, hence the forced random 
    - `emg-gesture features --task T`: handcrafted per-channel features (RMS, MAV, WL, ZC, SSC, var) -> StandardScaler -> `lda` | `rf` | `svm` (`features.classifier`, see `configs/features.yaml`).
    - `--set svm.grid_search=true` (default `false`): GridSearchCV over `svm.grid` (C, kernel, gamma) using the training files only (train-only CV); Kernel `linear` is searched without `gamma` (no redundant candidates). `metrics.json` records `best_params`, `grid`, `best_cv_score` and `cv_is_selection_biased: true`; `cv_scores`/`cv_mean` are omitted for grid runs because the best CV score is selection-biased. The held-out test set is the unbiased estimate (fixed runs record `cv_scores`, `cv_mean`, `cv_is_selection_biased: false`). The PCA size stays fixed.
    - `--set model.input_repr=spectrogram` (ViT; default `flatten`): STFT spectrogram image of the full window (`time_covered: 1.0`, `truncated: false`; `retained_fraction` is null because information retained is not comparable to the flatten path). The 3 image planes are averages of 3 contiguous channel groups, so channel identity is not preserved; `vit_input` records the effective `nperseg`/`noverlap` and frequency-bin count. Augmentation is applied to the normalised image and confounds flatten-vs-spectrogram comparisons unless disabled. Experimental and untested on real data.
+
+   Resume a crashed ViT run with `emg-gesture vit-google --task T --resume runs/<dir>` (see [Training controls](#training-controls)).
 
    Other options: `--split grouped|random|session`, `--seed N` (single run; not combined with `--seeds`), `--config-dir`, `--out-dir` (default `runs`), repeatable `--set KEY=VALUE` (dotted keys, e.g. `svm.kernel=rbf`). Scalar grid values such as `--set svm.grid.C=1` are wrapped into a one-element list. The default `--config-dir` is the relative `configs/`, so run from the repository root or pass `--config-dir`.
 
@@ -122,9 +127,20 @@ Each run writes `runs/<task>_<method>_<seed>_<timestamp>/` containing:
 - `config.resolved.yaml`: the merged config actually used
 - `metrics.json`: test metrics, `split` / `split_mode` (and why it was forced), `generalises_to_new_subjects` (true only for the grouped split), `val_split` / `val_sessions`, `train_sessions` / `test_sessions` (session mode), stratification, per-split class counts, missing classes; SVM runs record `svm_hyperparameters` (`fixed (no grid search)` or `grid_search`), `svm_config` (fixed runs: the SVM config; grid runs: only `pca_components` and `grid`, the tuned values are in `best_params`) and `svm_uses_full_window`; grid runs also record `best_params`, `grid`, `best_cv_score` and `cv_is_selection_biased: true`; `features` runs record `feature_names`, `classifier` and `classifier_params`; ViT runs record `vit_input` (flatten: window shape, `retained_fraction`, `retained_time_samples`, truncation; spectrogram: `retained_fraction` null, `input_repr`, `time_covered`, `truncated: false`, effective `nperseg` / `noverlap`, `n_frequency_bins`, `channel_grouping`)
 - `confusion.png`, `per_class.csv`
-- ViT runs only: `history.csv` (per-epoch curves) and `best_model.pth` (best validation checkpoint, a `state_dict` reloaded for the single test evaluation with `torch.load(..., weights_only=True)`)
+- ViT runs only: `history.csv` (per-epoch curves, written after every epoch; columns include `epoch_time_s`, `peak_mem_mb` (peak allocated CUDA memory) and `peak_reserved_mb` (peak reserved, use it for OOM headroom); the memory columns are empty on CPU), `last.pth` (resume checkpoint, removed after success unless `train.keep_last_checkpoint: true`) and `best_model.pth` (best validation checkpoint, a `state_dict` reloaded for the single test evaluation with `torch.load(..., weights_only=True)`)
 
 With `--seeds`, an extra `aggregate.json` is written to its own `*-aggregate*` run directory. It holds `task`, `method`, `seeds`, `n_runs`, `per_seed` (seed, run directory, test accuracy, macro-F1), `std_ddof`, `test_accuracy` and `macro_f1` (each `mean` and sample `std`), plus `split_mode`, `generalises_to_new_subjects`, `train_sessions` and `test_sessions` copied from the first run; in session mode it also has a `std_note`.
+
+## Training controls
+
+ViT runs (`vit-google`, `vit-scratch`):
+
+- **Device:** `device: auto|cpu|cuda|cuda:N` (config key, `--set device=cuda:0`). `auto` uses `cuda:0` when available, else the CPU. An explicit `cuda` / `cuda:N` that is unavailable raises an error (no silent CPU fallback). Training is single-device; `DataParallel` is not used. `metrics.json` records `device_name`, `torch_version` and `cuda_version`.
+- **Precision:** `train.precision: auto|fp32|bf16`. `auto` is bf16 autocast on a CUDA GPU with native bf16, else fp32; an explicit `bf16` on the CPU or an unsupported GPU raises an error. Recorded as `precision` in `metrics.json`.
+- **Resume:** `emg-gesture vit-google --task T --resume runs/<dir>` continues a crashed run from its `last.pth` using the run's own `config.resolved.yaml`. The only accepted override is `--set data_dir=<path>` (so a checkpoint works on another PC); `--seed`, `--seeds`, `--split` and any other `--set` are rejected. It refuses a run that already has `metrics.json`, a task mismatch, and a changed file split, precision or `model.revision`. `history.csv` is cut back to the checkpoint epoch. MLflow opens a new run on resume. Resume is bit-exact only on CPU with `num_workers=0`; on GPU or with workers it is statistically equivalent. A resumed `--seeds` run does not write `aggregate.json`.
+- **Early stopping:** `train.early_stopping.patience` (default `null` = off). A value k stops after k epochs without a validation improvement; `metrics.json` records `stopped_early` and `stop_epoch`. It truncates the cosine schedule, so keep it off for thesis-comparison runs.
+- **Hugging Face:** `vit-google` needs `model.revision` set to a full 40-hex commit sha (a branch name or a short sha raises `ValueError`); the config pins one. The first run downloads the model and its image processor (network needed); `HF_HOME` sets the cache directory and `HF_HUB_OFFLINE=1` then works from the cache. `--resume` loads them again, so it needs the same cache or network. The revision is recorded as `model_revision`.
+- **Channels and dtype:** `.mat` files are loaded as float32 (the SVM path preallocates one float32 matrix). `expected_channels` (default 28) is checked on the first file for the SVM and the ViT; a different count errors with "convert with --channels" (`--set expected_channels=null` turns the check off). With 32 channels the decimated ViT window (32 x 5120 = 163840 values) would exceed 150528 and be truncated.
 
 ## Reproducibility
 
@@ -216,7 +232,7 @@ MIT, see [LICENSE](LICENSE).
 
 These points come from a code review; they are not experimental results.
 
-**Earlier notebook-era numbers (thesis text, slides, earlier READMEs) came from older code with a different pipeline and are NOT comparable with this package. The old notebooks were removed from the tree; the full history is tagged `pre-cleanup`. Re-run everything before quoting a number.** The `features` command, `svm.grid_search` and `model.input_repr: spectrogram` have not been run on real data.
+**Earlier notebook-era numbers (thesis text, slides, earlier READMEs) came from older code with a different pipeline and are NOT comparable with this package. The original thesis notebooks are kept for reference in `legacy/original_notebooks/` (not built or tested); the removed captioning work and the other deleted experiment notebooks are in tag `pre-cleanup`. Re-run everything before quoting a number.** The `features` command, `svm.grid_search` and `model.input_repr: spectrogram` have not been run on real data.
 
 - In `*gest*` mode `'random'` the numbers are within-subject and do not measure generalisation to new users.
 - Results are single runs by default; use `--seeds 1,2,3` (any command) to run several seeds and get an `aggregate.json` (mean and sample std of test accuracy and macro-F1), and report that rather than one test accuracy.
@@ -228,7 +244,7 @@ These points come from a code review; they are not experimental results.
 - A single grouped split uses few participants for validation/test, so results depend strongly on which participants land there; a class may be missing from a split (a warning is logged and `metrics.json` records `split_missing_classes` and per-split `class_counts`).
 - Participant-label tasks (`10part`, `5part`) are forced to a random per-file split, so train and test contain neighbouring windows of the same sessions; accuracy can be inflated by session adjacency and does not measure generalisation.
 - The random split is stratified by label when every class has at least 2 members (config key `stratify`, top level because `split` is already the mode string); otherwise it falls back with a warning. `metrics.json` records the split mode, why a split was forced to random, and whether stratification was used.
-- Scheduler (`vit_scratch`): the original notebooks counted epochs as optimiser steps (`scheduler.step()` per batch with warmup/max given in epochs). The package reproduces that inside `max_epochs` steps but clamps beyond it (LR stays at `eta_min`), so long runs spend most epochs at the floor LR.
+- Scheduler (`vit_scratch`): the original notebooks counted epochs as optimiser steps (`scheduler.step()` per batch with warmup/max given in epochs). That thesis behaviour is now opt-in (`scheduler.legacy_epoch_units: true`: `warmup_epochs` / `max_epochs` used as step counts, clamped beyond `max_epochs`, so with many batches per epoch most epochs run at the floor LR). The default (`legacy_epoch_units: false`) plans real optimiser steps: warmup `warmup_epochs * steps_per_epoch` and total `epochs * steps_per_epoch` (`max_epochs` is ignored). `metrics.json` records the plan (`mode`, `warmup_steps`, `total_steps`, `steps_per_epoch`).
 - Features/SVM zero-pad recordings shorter than `target_length`, so recording length leaks into the amplitude features (RMS, MAV, var) and the SVM input; ZC and SSC count sign / slope changes with no amplitude threshold, so noise-level jitter around zero is counted.
 - Grid-search `test_accuracy` is a single train/test split with no outer loop (the CV inside is train-only and selection-biased), so it is one noisy estimate; use `--seeds`.
 - Checkpoint selection uses validation accuracy with ties broken by lower validation loss.

@@ -161,3 +161,41 @@ def test_decimate_threaded_through_stats_and_dataset(tmp_path):
     assert x.shape == shape and x.dtype == np.float32
     np.testing.assert_allclose(x, ((raw - mean[:, None, None]) / std[:, None, None]).astype(np.float32), rtol=1e-5)
     assert not np.allclose(mean, channel_stats(paths, 100, shape, decimate=1)[0])
+
+
+def test_load_flattened_is_float32_and_matches_the_float64_window(mat_dir):
+    from emg_gesture import load_flattened
+
+    f = list_mat_files(str(mat_dir))[0]
+    x = load_flattened(f, 40)
+    ref = load_sample(f, 40).T.flatten()  # the previous float64 row
+    assert x.dtype == np.float32 and x.shape == (40 * N_CHANNELS,) == ref.shape
+    np.testing.assert_allclose(x, ref, rtol=1e-6)
+
+
+def test_check_expected_channels(mat_dir):
+    from emg_gesture.data import check_expected_channels
+
+    f = list_mat_files(str(mat_dir))[0]
+    check_expected_channels(f, N_CHANNELS)
+    check_expected_channels(f, None)  # check off
+    with pytest.raises(ValueError, match=rf"{N_CHANNELS} channels but expected_channels=28.*convert with --channels"):
+        check_expected_channels(f, 28)
+
+
+def test_check_expected_channels_needs_the_data_emg_variable(tmp_path):
+    from emg_gesture.data import check_expected_channels
+
+    p = tmp_path / "x.mat"
+    sio.savemat(str(p), {"other": np.zeros((3, 2))})
+    with pytest.raises(ValueError, match="data_emg"):
+        check_expected_channels(str(p), 2)
+
+
+def test_check_expected_channels_needs_a_2d_array(tmp_path):
+    from emg_gesture.data import check_expected_channels
+
+    p = tmp_path / "x.mat"
+    sio.savemat(str(p), {"data_emg": np.zeros((3, 2, 2))})
+    with pytest.raises(ValueError, match=r"2-D \(time, channels\)"):
+        check_expected_channels(str(p), 2)

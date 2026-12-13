@@ -19,6 +19,7 @@ from .data import (
     INPUT_REPRS,
     EMGDataset,
     channel_stats,
+    check_expected_channels,
     extract_group_from_filename,
     extract_label_from_filename,
     image_input_report,
@@ -132,6 +133,7 @@ def prepare_data(cfg: dict) -> VitData:
     files = list_mat_files(cfg["data_dir"])
     if not files:
         raise FileNotFoundError(f"no .mat files under {cfg['data_dir']!r}")
+    check_expected_channels(files[0], cfg.get("expected_channels"))
     parse = extract_label_from_filename if label_kind == "gesture" else extract_group_from_filename
     raw = [parse(f) for f in files]
     if any(v is None for v in raw):

@@ -1,6 +1,6 @@
 """Build the per-task dataset folders.
 
-Files are COPIED (never moved) from a flat folder of ``.mat`` files (the output of
+Files are COPIED (never moved; ``--link`` hardlinks them instead) from a flat folder of ``.mat`` files (the output of
 ``scripts/convert_dat_to_mat.py --flatten``) into ``<dest-dir>/<task folder>``:
 
 ==============  ==========================================================  =======================
@@ -28,9 +28,11 @@ Rules and quirks, kept on purpose (selection is NOT silently "fixed"):
   (a non-numeric remainder raises ``ValueError``). Files without a gesture token are not selected by
   the gesture-filtered tasks. Directories are skipped.
 """
+
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -89,18 +91,49 @@ def select_files(source: Path, task: str) -> list[Path]:
     return out
 
 
-def prepare(source: Path, dest_root: Path, task: str, dry_run: bool = False, force: bool = False) -> int:
-    """Copy the selected files for ``task``; return the number of files (copied or planned)."""
+def _link(src: Path, dst: Path, force: bool) -> None:
+    """Hardlink ``dst`` to ``src`` (same volume only). ``force`` replaces an existing ``dst``."""
+    target = dst
+    if force and os.path.lexists(dst):
+        target = dst.with_name(dst.name + ".linktmp")  # link under a temp name, then replace: a failure keeps dst
+        target.unlink(missing_ok=True)
+    try:
+        os.link(src, target)
+        if target is not dst:
+            os.replace(target, dst)
+    except OSError as e:
+        if target is not dst:
+            target.unlink(missing_ok=True)
+        raise OSError(
+            f"cannot hardlink {src} -> {dst}: {e}. Hardlinks need the source and the destination on "
+            "the same volume; drop --link to copy the files instead"
+        ) from e
+
+
+def prepare(
+    source: Path, dest_root: Path, task: str, dry_run: bool = False, force: bool = False, link: bool = False
+) -> int:
+    """Copy (or, with ``link``, hardlink) the selected files for ``task``; return the number of files.
+
+    A hardlinked file shares its data with the source: editing one edits both (the files are read-only in use).
+    """
     dest = dest_root / TASKS[task].folder
     if dest.exists() and any(dest.iterdir()) and not force and not dry_run:
         raise FileExistsError(f"{dest} is not empty; use --force to copy into it anyway")
     files = select_files(source, task)
-    print(f"[{task}] {len(files)} file(s) -> {dest}" + (" (dry run)" if dry_run else ""))
+    verb = "hardlinked" if link else "copied"
+    print(f"[{task}] {len(files)} file(s) {verb} -> {dest}" + (" (dry run)" if dry_run else ""))
     if dry_run:
         return len(files)
     dest.mkdir(parents=True, exist_ok=True)
     for f in files:
-        shutil.copy2(f, dest / f.name)
+        if link:
+            _link(f, dest / f.name, force)
+        else:
+            target = dest / f.name
+            if force and os.path.lexists(target):
+                target.unlink()  # never write through a hardlinked inode (copy2 would raise SameFileError)
+            shutil.copy2(f, target)
     return len(files)
 
 
@@ -111,14 +144,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--task", default="all", choices=["all", *TASKS])
     ap.add_argument("--dry-run", action="store_true", help="only print what would be copied")
     ap.add_argument("--force", action="store_true", help="copy into a non-empty destination")
+    ap.add_argument(
+        "--link",
+        action="store_true",
+        help="hardlink instead of copying (same volume; saves disk, files then share data)",
+    )
     args = ap.parse_args(argv)
     if not args.source_dir.is_dir():
         ap.error(f"--source-dir {args.source_dir} is not a directory")
     tasks = list(TASKS) if args.task == "all" else [args.task]
     try:
         for t in tasks:
-            prepare(args.source_dir, args.dest_dir, t, args.dry_run, args.force)
-    except (FileExistsError, ValueError) as e:
+            prepare(args.source_dir, args.dest_dir, t, args.dry_run, args.force, args.link)
+    except (OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0

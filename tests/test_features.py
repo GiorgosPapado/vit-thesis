@@ -69,7 +69,7 @@ def test_pipeline_classifier_choice():
 
 def _argv(mat_dir, out, *extra):
     return ["features", "--task", "10gest", "--config-dir", str(CONFIGS), "--out-dir", str(out),
-            "--set", f"data_dir={mat_dir}", "--set", "target_length=40", *extra]
+            "--set", f"data_dir={mat_dir}", "--set", "target_length=40", "--set", "expected_channels=4", *extra]
 
 
 @pytest.mark.parametrize("clf", ["lda", "rf"])
