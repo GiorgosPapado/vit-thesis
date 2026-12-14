@@ -93,6 +93,8 @@ def select_files(source: Path, task: str) -> list[Path]:
 
 def _link(src: Path, dst: Path, force: bool) -> None:
     """Hardlink ``dst`` to ``src`` (same volume only). ``force`` replaces an existing ``dst``."""
+    if force and not dst.is_symlink() and dst.exists() and os.path.samefile(src, dst):
+        return  # already linked; POSIX rename between two links to one file is a no-op and would leave the temp name
     target = dst
     if force and os.path.lexists(dst):
         target = dst.with_name(dst.name + ".linktmp")  # link under a temp name, then replace: a failure keeps dst
