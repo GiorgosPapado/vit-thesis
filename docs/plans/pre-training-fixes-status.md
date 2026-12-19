@@ -1,6 +1,6 @@
 # Pre-training fixes: status handover
 
-Written 2026-12-12, updated 2026-12-13. Branch `pre-training-fixes` (off `wip-2026-12-12`). Plan: `docs/plans/pre-training-fixes.md`. Source list: `docs/PRE_TRAINING_FIXES.md`. This repo is public: no weights, data or local paths in git. P1-P4 are in commit `b8c5aa5`; P5 and P6 are in the working tree (**not committed**).
+Written 2026-12-12, updated 2026-12-13. Branch `pre-training-fixes` (off `wip-2026-12-12`). Plan: `docs/plans/pre-training-fixes.md`. Source list: `docs/PRE_TRAINING_FIXES.md`. This repo is public: no weights, data or local paths in git. P1-P4 are in commit `fcb1af7`; P5 and P6 are in the working tree (**not committed**).
 
 ## Phase status
 
