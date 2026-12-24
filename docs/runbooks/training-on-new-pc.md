@@ -1,68 +1,112 @@
-# Runbook: training on the RTX 3060 PC (manual steps M1-M7)
+# Runbook: training on a GPU PC
 
-Source: `docs/plans/pre-training-fixes.md`. Context and commands in `docs/TRAINING_HANDOVER.md`. The repo is public: never commit raw data, `.mat` files, `runs/`, weights, `manifest.json` or `config.resolved.yaml`. Placeholders: `<RAW>` raw download, `<SRC>` converted flat folder, `<DATA>` task folders, `<TMP>` scratch folder.
+How to train the models on the real GRABMyo data, with the settings measured so far. The target is Windows, Python 3.12 and one NVIDIA RTX 3060 (12 GB); the SVM needs only a CPU. All options are described in the [reference](../REFERENCE.md).
 
-Prerequisite (NEEDS-HARDWARE): the setup and the GPU/bf16 check from the handover. Expected `+cu126` torch, capability (8, 6), `resolve_precision("auto")` giving `bf16`. Do not start M4 before this passes.
+Placeholders: `<RAW>` raw download, `<SRC>` converted flat folder, `<DATA>` task folders, `<TMP>` scratch folder.
 
-| Step | Needs | Status |
-|---|---|---|
-| M1 download | NEEDS-DATA | not done |
-| M2 channels | NEEDS-DATA | not done |
-| M3 convert + task folders | NEEDS-DATA | not done |
-| M4 batch size measurement | NEEDS-HARDWARE, NEEDS-DATA | not done |
-| M5 commit batch sizes | developer commit after M4 | not done |
-| M6 SVM grid-search smoke | NEEDS-DATA | not done |
-| M7 training queue | NEEDS-HARDWARE, NEEDS-DATA | not done |
+Never commit raw data, `.mat` files, `runs/`, weights, `manifest.json` or `config.resolved.yaml` (it holds the local data path).
 
-## M1: download (NEEDS-DATA)
+| Step | Status |
+|---|---|
+| 1. Set up and check the GPU | done |
+| 2. Choose the channels | done, 2026-12-13 |
+| 3. Convert and build the task folders | `5gest` was used for step 4; no record of the other folders |
+| 4. Measure batch sizes | done, 2026-12-13 |
+| 5. SVM grid-search smoke test | not done |
+| 6. Full training | not done |
+
+## 1. Set up and check the GPU
+
+```powershell
+git clone https://github.com/GiorgosPapado/vit-thesis.git; cd vit-thesis
+py -3.12 -m venv .venv; .\.venv\Scripts\Activate.ps1
+pip install torch --index-url https://download.pytorch.org/whl/cu126
+pip install -e ".[dev,torch,tracking,convert]"
+python -m pytest -q -rs
+python -c "import torch; from emg_gesture.vit_model import resolve_device; from emg_gesture.train_vit import resolve_precision; d=resolve_device('cuda'); print(torch.__version__, torch.cuda.get_device_capability(0), d, resolve_precision('auto', d))"
+```
+
+Expected: a `+cu126` build, capability `(8, 6)`, device `cuda:0` and precision `bf16`.
+
+## 2. Choose the channels
+
+GRABMyo 1.1.0 is about 9.4 GB raw. Download only the versioned folder, because the unversioned one also holds older releases:
 
 ```powershell
 aws s3 sync --no-sign-request s3://physionet-open/grabmyo/1.1.0/ <RAW>
+python scripts/inspect_channels.py --source-dir <RAW> --n-records 20
 ```
 
-Check: the folder size is about 9.4 GB and the records are named like `session1_participant1_gesture1_trial1` (`.hea` + `.dat`).
+Selected channels:
 
-## M2: channel selection (NEEDS-DATA)
+| Item | Value |
+|---|---|
+| Kept channel indices (28) | 0-15 (F1-F16), 17-22 and 25-30 (W1-W12) |
+| Dropped channels (4) | 16 U1, 23 U2, 24 U3, 31 U4 |
+| Records inspected | 20 of 15,351 (evenly spaced), 2026-12-13, GRABMyo 1.1.0 |
+| Evidence | U1-U4 have a standard deviation of about 0.006 mV; kept channels 0.03-0.10 mV (median about 0.058). The inspector's 1 % relative threshold did not flag them, so the choice rests on the names and this gap. |
 
-1. `python scripts/convert_dat_to_mat.py --source-dir <RAW> --dest-dir <TMP> --flatten --dry-run` lists the records; there must be no base-name collision.
-2. Convert one record into a scratch dir and read its `manifest.json`: `fs` 2048, shape (10240, 32), `sig_name`.
-3. `python scripts/inspect_channels.py --source-dir <RAW> --n-records 20` (JSON on stdout).
-4. Choose the 4 inactive channels by name and near-zero std. Record the 28 kept indices and the 4 dropped names in the "Selected channels" table of the handover (a developer commits it).
+The inspector pools samples, so it does not report per-record standard deviation or NaN counts. The converter warns about each record with NaNs.
 
-## M3: convert everything and link the task folders (NEEDS-DATA)
+## 3. Convert and build the task folders
+
+Converted to float32 with 28 channels, the data takes about 20 GB. The task folders need the same again unless they are hardlinked with `--link`.
 
 ```powershell
-python scripts/convert_dat_to_mat.py --source-dir <RAW> --dest-dir <SRC> --flatten --channels <28 indices> --source-version 1.1.0
+$ch = "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,17,18,19,20,21,22,25,26,27,28,29,30"
+python scripts/convert_dat_to_mat.py --source-dir <RAW> --dest-dir <TMP> --flatten --dry-run
+python scripts/convert_dat_to_mat.py --source-dir <RAW> --dest-dir <SRC> --flatten --channels $ch --source-version 1.1.0
 python scripts/prepare_folders.py --source-dir <SRC> --dest-dir <DATA> --task all --link
-emg-gesture svm --task 5gest --set data_dir=<DATA>/<5gest folder>
 ```
 
-The last command confirms `expected_channels: 28` on real data. `<SRC>` and `<DATA>` must be on the same volume for `--link`. Do not re-convert into `<SRC>` after linking (see the warning in the handover).
+- The dry run must show no base-name collisions.
+- `<SRC>/manifest.json` should show `fs` 2048 and the four dropped channels.
+- **After `--link`, `<SRC>` and the task folders share the same files.** Treat them as read-only. Converting into `<SRC>` again breaks the links and leaves the task folders on the old data; if in doubt, delete `<DATA>` and rebuild it.
 
-## M4: batch size measurement (NEEDS-HARDWARE, NEEDS-DATA)
+## 4. Batch sizes
 
-On `5gest`, one seed, 2-3 epochs each:
+Measured on 2026-12-13 on an RTX 3060 12 GB with `5gest`, seed 1, 2 epochs and bf16:
+
+| Model | Batch | `epoch_time_s` | `peak_reserved_mb` | Verdict |
+|---|---|---|---|---|
+| vit-google | 64 | about 61 | 6,712 | used |
+| vit-google | 128 | about 60 | 11,480 | no time gain, almost no headroom |
+| vit-scratch | 128 | about 31 | 7,584 | used |
+| vit-scratch | 256 | about 40 | 15,056 | exceeds 12 GB and is slower |
+
+The configs hold the chosen sizes, and `tests/test_train_vit.py` pins them. At 31 s per epoch, 500 epochs of `vit-scratch` take about 4.3 h per run on `5gest`, and about twice that on `10gest`. The accuracies of these two-epoch runs mean nothing.
+
+To measure another GPU, run two or three epochs with `--set train.batch_size=N` and read `peak_reserved_mb` in `history.csv`. Leave about 15 % of the memory free. The batch size changes the learning-rate schedule, so record it with the results.
+
+## 5. SVM smoke test
 
 ```powershell
-emg-gesture vit-google  --task 5gest --seed 1 --set data_dir=<DATA>/<5gest folder> --set train.epochs=3 --set train.batch_size=32
-emg-gesture vit-scratch --task 5gest --seed 1 --set data_dir=<DATA>/<5gest folder> --set train.epochs=3 --set train.batch_size=128
+emg-gesture svm --task 5gest --set data_dir=<DATA>/s1_s2_s3_matfiles_5gest --set svm.grid_search=true --set "svm.grid.kernel=[rbf]"
+emg-gesture svm --task 5gest --set data_dir=<DATA>/s1_s2_s3_matfiles_5gest --set svm.kernel=linear --set svm.C=1
 ```
 
-Read `peak_reserved_mb` and `epoch_time_s` in `history.csv` (not `peak_mem_mb`, which excludes cached blocks). Optionally repeat with `train.num_workers` 0 and 4. Choose batch sizes with about 15 % VRAM headroom. Confirm `metrics.json` has `precision: bf16`.
+The first is the rbf grid search described in the thesis and the main baseline. The second is a cheap linear reference.
 
-## M5: commit the batch sizes (developer)
+## 6. Full training
 
-Set the measured `train.batch_size` in `configs/vit_google.yaml` and `configs/vit_scratch.yaml` and update the batch-size pin in `tests/test_train_vit.py`. List old and new values in the commit message.
+For each task, run `svm`, `vit-google` and `vit-scratch` with `--seeds 1,2,3`. Choose the split on purpose and report it:
 
-## M6: SVM smoke test (NEEDS-DATA)
+- **Default (`grouped`):** participants are kept apart. This is the main result, because it measures performance on new users.
+- **`--split session --set val_sessions=[2]`:** trains on session 1, validates on session 2 and tests on session 3. Only for the gesture tasks, and `val_sessions` applies only to the ViT.
+- **`--split random`:** optimistic, because the same people and sessions are on both sides. This is the kind of split the thesis notebooks used.
 
-```powershell
-emg-gesture svm --task 5gest --set data_dir=<DATA>/<5gest folder> --set svm.grid_search=true --set "svm.grid.kernel=[rbf]"
-emg-gesture svm --task 5gest --set data_dir=<DATA>/<5gest folder> --set svm.kernel=linear --set svm.C=1
-```
+Keep `train.early_stopping.patience` null. Continue a crashed run with `emg-gesture <same command> --task <T> --resume runs/<dir>`; only `--set data_dir=<path>` can be added. A resumed `--seeds` run writes no `aggregate.json`, so compute the mean and standard deviation from the per-seed `metrics.json` files.
 
-The first is the rbf grid search (main baseline), the second the linear C=1 reference. Both end with a `metrics.json`; the grid run records `best_params`.
+Back up `best_model.pth` outside git.
 
-## M7: training queue (NEEDS-HARDWARE, NEEDS-DATA)
+## Design choices behind the defaults
 
-By task, in this order: SVM, vit-google, vit-scratch, each with `--seeds 1,2,3`. Grouped is the primary split. Additionally run `--split session --set val_sessions=[2]` for `10gest` and `5gest`. Keep `train.early_stopping.patience` null. Resume a crash with `emg-gesture <same command> --task <T> --resume runs/<dir>` (only `--set data_dir=<path>` is accepted with it). A resumed seeds run writes no `aggregate.json`: compute it from the per-seed `metrics.json` files. Back up `best_model.pth` outside git.
+| Choice | Reason |
+|---|---|
+| Decimate the ViT input by 2 | 28 x 5120 = 143,360 values fit in the 150,528 the ViT takes, so it sees the whole 5 s window like the SVM |
+| Keep participants apart by default | It is the honest measure for new users |
+| Hold out a whole session for validation in session mode | A random validation split puts repetitions of the same recording on both sides |
+| Store float32 | Half the disk space and SVM memory of float64 |
+| Same `test_size` (0.2) for every model | All models share the same test files for a given seed |
+
+Known gaps: `metrics.json` does not record which channels or dataset version a run used, and float32 loading has not been compared with float64 on real data.

@@ -306,7 +306,7 @@ def test_bad_tracking_uri_leaves_no_run_dir(mat_dir, tmp_path, monkeypatch):
     assert not out.exists() or not any(out.iterdir())
 
 
-# --- 4. resume and per-epoch history (docs/plans/pre-training-fixes.md item 4) ---
+# --- 4. resume and per-epoch history ---
 # Exact equality of a resumed run holds on CPU with num_workers=0 (the TINY overrides); on GPU or with workers
 # a resumed run is only statistically equivalent.
 # seed 5: the validation-selected best epoch is 2 of 3 (epoch 1 is best first, then epoch 2 replaces it), so a
@@ -601,7 +601,7 @@ def test_crash_while_writing_outputs_leaves_the_run_resumable(mat_dir, tmp_path,
     assert _metrics(run)["resumed_from_epoch"] == 3 and (run / "confusion.png").stat().st_size > 0
 
 
-# --- 5. bf16 autocast and measurement fields (docs/plans/pre-training-fixes.md item 5) ---
+# --- 5. bf16 autocast and measurement fields ---
 # The real bf16 path (CUDA) is NEEDS-HARDWARE; here the CPU fp32 path and the resolution logic are tested, and
 # autocast is exercised on CPU at unit level only (the training path never selects bf16 on CPU).
 def _cuda_like(monkeypatch, bf16):
@@ -824,7 +824,7 @@ def test_resume_tolerates_a_checkpoint_without_precision(mat_dir, tmp_path, monk
     assert _metrics(run)["precision"] == "fp32"
 
 
-# --- 7. early stopping, 8. pinned device, 9. pinned HF revision (docs/plans/pre-training-fixes.md) ---
+# --- 7. early stopping, 8. pinned device, 9. pinned HF revision ---
 SHA = "b4569560a39a0f1af58e3ddaf17facf20ab919b0"
 
 
