@@ -14,5 +14,5 @@ PyYAML==6.0.3
 matplotlib==3.7.2
 mlflow==2.9.2
 # wfdb is only needed for scripts/convert_dat_to_mat.py (`pip install -e ".[convert]"`); no thesis-era pin exists,
-# so it is left unpinned here. Captioning-only pins (datasets, evaluate, nltk, ...) moved to vit-gpt2-captioning / tag pre-cleanup.
+# so it is left unpinned here. Captioning-only pins (datasets, evaluate, nltk, ...) moved to vit-gpt2-captioning (last here at commit f8c99f8).
 wfdb

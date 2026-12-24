@@ -17,7 +17,7 @@ Everything the repository still cannot claim, and what it takes to close each ga
 ## Part B: needs the real data (and a GPU for the ViT runs)
 
 ### B1. Data path
-1. Download GRABMyo: `aws s3 sync --no-sign-request s3://physionet-open/grabmyo/ <dir>` (about 40 GB).
+1. Download GRABMyo: `aws s3 sync --no-sign-request s3://physionet-open/grabmyo/1.1.0/ <dir>` (about 9.4 GB).
 2. Inspect the actual file names and folder layout. The converter assumes `session<k>_participant<k>_gesture<k>_trial<k>`. If the real names differ, adjust the renaming in `scripts/convert_dat_to_mat.py` and add a test with the real pattern.
 3. Run `convert_dat_to_mat.py --flatten --channels <28 indices>` and check `manifest.json` (sampling rate, units, channel names, record count) against the dataset description (28 of 32 channels, 2048 Hz, 15351 samples of 10240 × channels).
 4. Run `prepare_folders.py --task all`.
@@ -60,12 +60,11 @@ Run the `vit-google` and `vit-scratch` smoke tests, and the captioning repo's te
 
 | # | Task | Acceptance check |
 |---|---|---|
-| C1 | Review the diff, commit, and push `vit-thesis` (tag `pre-cleanup` already exists) | Both CI jobs are green on GitHub, including the required torch job. |
 | C2 | Create a remote for `vit-gpt2-captioning`, make the first commit and push | Its CI job is green with `REQUIRE_TORCH=1`. |
 | C3 | Make `test-torch` a required status check in branch protection | A deliberately failing test blocks a pull request. |
 
 ## Order
-A1, A3, A4 first (small), then A2 and A5. Do C1 early so the CI result is known before the long runs. Then B1 to B2, B3 for the write-up, and B4/B5 last. A6 any time.
+A1, A3, A4 first (small), then A2 and A5. Then B1 to B2, B3 for the write-up, and B4/B5 last. A6 any time.
 
 ## Out of scope for this plan
 ONNX export, latency measurement, FastAPI serving, a model card and a demo. They only make sense once B2 produces results worth shipping.

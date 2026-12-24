@@ -1,211 +1,130 @@
-# vit-thesis
+# vit-thesis: Vision Transformers for gesture recognition from EMG
 
-Code for my MSc thesis, *Vision Transformer for Gesture Recognition from EMG Signals* (MSc Digital Media & Computational Intelligence, Aristotle University of Thessaloniki): Vision Transformers (fine-tuned from a Google checkpoint, and trained from scratch) compared against SVM baselines across gesture-count and participant splits. The ViT-GPT2 captioning side work moved to a separate repository (`vit-gpt2-captioning`); the original history is in tag `pre-cleanup`.
+My MSc thesis asked whether a Vision Transformer (ViT) can beat a traditional support vector machine (SVM) at reading muscle signals (surface EMG), both for recognising hand gestures and for identifying the person making them. In the thesis experiments the pre-trained ViT scored highest on all five tasks, for example 0.69 against 0.47 accuracy on ten gestures, and a ViT trained from scratch came second. Training and test recordings came from the same people and sessions, so these numbers do not show how well the models work on a new user.
 
-**Research question and headline claim (from the thesis):** a comparative study of attention (Vision Transformer) against a traditional ML baseline (PCA + SVM) on two tasks, gesture recognition (HGR) and user identification (the thesis calls the latter "biometric authentication", but it is multi-class identification). The thesis reports superior performance of the ViT. It states no formal hypotheses. Numbers are summarised under [Results](#results) and were **not** reproduced by this repository.
+*Vision Transformer for Gesture Recognition from EMG Signals*, MSc Digital Media & Computational Intelligence, Aristotle University of Thessaloniki, 2024.
 
-**Status:** the package reimplements the original notebooks. Nothing has been re-run end to end on the real data since the refactor, so there are no verified results in this README (see [Results](#results) and [Known limitations](#known-limitations)).
+## Thesis results
+
+**Reported in the thesis, single run, not reproduced by this code.** The metric is accuracy on the public GRABMyo dataset.
+
+| Task | Samples | SVM | ViT pre-trained | ViT from scratch |
+|---|---|---|---|---|
+| Gesture recognition, 5 gestures, 43 people (`5gest`) | 4515 | 0.6223 | **0.8315** | 0.7583 |
+| Gesture recognition, 10 gestures, 43 people (`10gest`) | 9030 | 0.4672 | **0.6900** | 0.6039 |
+| Gesture recognition, 10 gestures, 17 people (`17participants`) | 3570 | 0.4039 | **0.6269** | 0.5287 |
+| User identification, 5 people (`5part`) | 1785 | 0.4761 | **0.7619** | 0.6078 |
+| User identification, 10 people (`10part`) | 3570 | 0.2619 | **0.6171** | 0.4165 |
+
+Source: thesis tables 5.2, 5.3 and 5.4. Table 5.1 also compares the average equal error rate with the GRABMyo paper: 0.033 in the paper, 0.041 in the thesis. The saved notebook shows 0.055 to 0.058 per fold, so the 0.041 cannot be traced to it.
+
+What the thesis concluded:
+
+- The ViT beat the SVM on every task.
+- The pre-trained ViT stops improving after about a dozen epochs and tends to overfit.
+- The ViT trained from scratch gains more from extra data.
+- Identifying people is harder than recognising gestures, and both models generalise poorly there.
+
+### Which split produced these numbers
+
+At least 13 of the 15 numbers come from **random per-file splits**, not from the cross-session split (train on sessions 1 and 2, test on session 3) that the thesis text describes. The evidence is in [`legacy/original_notebooks/`](legacy/original_notebooks/), which is unchanged since the first commit (`ed99fd9`):
+
+- All 15 SVM and ViT notebooks pool the files of all sessions and call `train_test_split(..., random_state=42)`, with a test share of 0.33 for the SVM and 0.2 for the ViT. None of them splits by session.
+- The accuracies saved in the notebooks match 13 of the 15 table values, allowing for rounding in the last digit. The two exceptions are the `5gest` SVM (0.6008 saved, 0.6223 in the table) and the `10gest` ViT from scratch (0.6029 saved, 0.6039 in the table).
+- The saved data sizes fit a random split. The `10gest` SVM trained on 6039 files and tested on 2975, which is exactly a 0.33 share of all 9014 files.
+
+This affects how to read the table:
+
+- **Leakage:** repetitions of the same gesture by the same person in the same session can be in both training and test data, so the accuracies are probably higher than they would be on a new session or a new person.
+- **The ViT had an advantage:** each ViT value is the best epoch, chosen on the test files themselves. The SVM result is a single fit.
+- **The SVM baseline was weak:** in the four SVM notebooks that match the table, a linear SVM was fitted on the raw flattened signal. PCA was computed but its output was not used, and the signal was not standardised.
+
+The size of these effects has not been measured.
+
+## What this repository is
+
+A tested reimplementation of the thesis experiments as a Python package, `emg_gesture`, with one command-line tool. It replaces the notebooks and fixes the problems above:
+
+- **Splits** keep participants apart by default; cross-session and random splits are options, and every run records which one it used.
+- **The test set is scored once.** The best epoch is chosen on separate validation data.
+- **Baselines** include an SVM with standardisation, PCA and optional grid search, and LDA, random forest or SVM on standard EMG features.
+- **Runs** are seeded, can be repeated over several seeds with mean and standard deviation, and can resume after a crash.
+
+This repository has produced no accuracy results of its own yet. Its tests use synthetic data.
+
+## How to run it
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,torch]"
+python -m pytest -q -rs        # synthetic data, no download
+```
+
+To train on the real data, download GRABMyo (see [Data](#data)), then convert it and build the task folders. The `--channels` list drops the four unused channels:
+
+```bash
+pip install -e ".[convert]"
+python scripts/convert_dat_to_mat.py --source-dir RAW --dest-dir SRC --flatten \
+  --channels 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,17,18,19,20,21,22,25,26,27,28,29,30
+python scripts/prepare_folders.py --source-dir SRC --dest-dir DATA --task all
+```
+
+Then train any model on any task:
+
+```bash
+emg-gesture svm         --task 10gest --seeds 1,2,3 --set data_dir=DATA/s1_s2_s3_matfiles_10gest
+emg-gesture vit-google  --task 10gest --seeds 1,2,3 --set data_dir=DATA/s1_s2_s3_matfiles_10gest
+emg-gesture vit-scratch --task 10gest --seeds 1,2,3 --set data_dir=DATA/s1_s2_s3_matfiles_10gest
+```
+
+Each run writes its config, metrics, per-class scores and confusion matrix to `runs/`.
+
+- All options, configs, outputs and training controls: [docs/REFERENCE.md](docs/REFERENCE.md)
+- Training on a GPU PC, with measured batch sizes: [docs/runbooks/training-on-new-pc.md](docs/runbooks/training-on-new-pc.md)
+- What is still to be verified, and how: [docs/verification-plan.md](docs/verification-plan.md)
 
 ## Repository layout
 
 ```
-src/emg_gesture/   EMG package: data loading, splits, SVM, ViT training, evaluation, CLI (`emg-gesture`)
-configs/           YAML configs: base.yaml < svm.yaml / vit_google.yaml / vit_scratch.yaml < task/<task>.yaml
-scripts/           convert_dat_to_mat.py: GRABMyo WFDB (.dat/.hea) -> flat float32 .mat folder; inspect_channels.py: per-channel std of raw records (to choose the 28 channels); prepare_folders.py: builds the per-task dataset folders from it (copy, or `--link` hardlinks)
-tests/             pytest suite (torch-dependent tests skip when torch is not installed; CI requires them)
-03_experiments/    EMG notebooks kept in the tree (PCA search, MLflow plotting, max-samples reproduction)
-legacy/            reference copy of the original thesis notebooks (`legacy/original_notebooks/`); not built or tested; the removed captioning notebooks are in tag `pre-cleanup`
-thesis-era-pins.txt   thesis-era pinned direct dependencies (EMG + torch only; unverified)
+src/emg_gesture/      the package: data loading, splits, SVM, features, ViT training, evaluation, CLI
+configs/              YAML configs: base.yaml < svm.yaml / vit_google.yaml / vit_scratch.yaml < task/<task>.yaml
+scripts/              GRABMyo conversion, channel inspection, per-task dataset folders
+tests/                pytest suite; CI runs it with and without torch
+03_experiments/       notebooks for the PCA search, MLflow plots and the max-samples experiment
+legacy/               the original thesis notebooks with their saved outputs; not built or tested
+thesis-era-pins.txt   pinned dependencies from the thesis period; not verified
 ```
 
-Task names mean the experimental split: `5gest` / `10gest` (5 or 10 gesture classes), `5part` / `10part` / `17participants` (number of participants).
+## Method
 
-## Install
-
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,torch,tracking]"
-```
-
-Extras: `torch` (torch, transformers; **required** for the `vit-google` / `vit-scratch` commands), `convert` (wfdb; only for `scripts/convert_dat_to_mat.py` and `scripts/inspect_channels.py`), `tracking` (mlflow; needed only for MLflow tracking and `mlflow_plotting.ipynb`), `dev` (pytest, ruff). The SVM baseline needs only the core install. Without the `torch` extra the ViT tests are skipped, not run.
-
-**Supported Python and the two install paths**
-
-- Path A, reproducible thesis-era set: `pip install -r thesis-era-pins.txt` (then `pip install -e .`). Targets **Python 3.10 or 3.11**; there are no Python 3.12 wheels for torch 2.0.1 / numpy 1.25.1. The original freeze (with CUDA 11.8 builds, `+cu118`) was in the deleted `requirements-freeze.txt`, which is available in tag `pre-cleanup`; for GPU install matching wheels from https://download.pytorch.org/whl/cu118 first. `wfdb` (for the converter) is listed unpinned in `thesis-era-pins.txt`.
-- Path B, newer stack: `pip install -e ".[dev,torch,tracking]"` uses only lower bounds from `pyproject.toml` (`requires-python >=3.10`) and also works on newer Pythons and libraries (tests ran on Python 3.12 with torch 2.15, transformers 5.22).
-
-`pyproject.toml` extras hold lower bounds; `thesis-era-pins.txt` holds the pinned reproducible set.
-
-**Verification caveat:** the tests were run against newer versions than the pins (torch 2.15.0 CPU, transformers 5.22.2, numpy 2.5.4, scikit-learn 1.9.1, matplotlib 3.11.2, PyYAML 6.0.3). The pinned set in `thesis-era-pins.txt` (torch 2.0.1, transformers 4.30.2, numpy 1.25.1, ...) has NOT been verified here. The `torch` extra deliberately has no upper cap.
-
-## Configs and tasks
-
-Tasks (`--task`), with configs in `configs/task/`:
-
-| Task | Label | n_classes | Split behaviour |
+| | Described in the thesis | Found in the notebooks | This package |
 |---|---|---|---|
-| `10gest` | gesture | 10 | grouped by participant by default; `--split random` / `--split session` allowed |
-| `5gest` | gesture | 5 | grouped by participant by default; `--split random` / `--split session` allowed (SVM kernel rbf) |
-| `17participants` | gesture | 10 | grouped by participant by default; `--split random` / `--split session` allowed |
-| `10part` | participant | 10 | forced to `random` (logged) |
-| `5part` | participant | 5 | forced to `random` (logged) |
+| SVM | PCA(100), rbf kernel, grid search; best `C=1`, `gamma=scale` | Linear kernel on raw signal for four tasks; PCA and rbf for `5gest` | Standardisation, PCA(100), SVC; optional grid search |
+| ViT input | 224x224 image from averaged channel amplitudes | Signal flattened and cut to 3x224x224 values | Signal decimated by 2, flattened, padded to 3x224x224 |
+| Pre-trained ViT | Google checkpoint, 50 epochs | `google/vit-base-patch16-224-in21k`, 50 epochs | Same checkpoint, pinned revision |
+| ViT from scratch | Hidden size 128, 4 heads, 4 layers, 500 epochs | Same sizes, patch size 8; saved runs of 50 to 500 epochs | See [`configs/vit_scratch.yaml`](configs/vit_scratch.yaml) |
+| Batch size | 32 | 32 pre-trained; 128 or 256 from scratch | 64 pre-trained, 128 from scratch |
 
-Participant-label tasks cannot be split by participant, hence the forced random per-file split (`runs.resolve_split`; this also overrides `--split session`, see limitations). Data layout: one flat folder of `*.mat` per task (e.g. `s1_s2_s3_matfiles_10gest/`), labels parsed from filenames. The CLI matches `gesture<k>`, `participant<k>` and `session<k>` strictly: a whole `_`-separated part of the file name must be exactly the token followed by digits (optionally with the extension), case-sensitive, so `session1_participant7_gesture10_trial1.mat` works but `mysession1_...` or `Session1_...` is not recognised; a file without the needed token raises an error.
-
-**`17participants`:** resolved as gesture recognition (17 participants x the 10-gesture set, thesis Table 5.4), with the participant-disjoint grouped split by default. `scripts/prepare_folders.py` already selects the 10-gesture set with participant id <= 17.
-
-**`.dat` to `.mat`:** the CLI reads `.mat` only, while GRABMyo is distributed as WFDB records (`.hea` + `.dat`). `scripts/convert_dat_to_mat.py` does the conversion (see Run order step 0). Not verified: the script was tested only on synthetic records, never on real GRABMyo files. Use `--flatten` so that all converted `.mat` land in one flat folder, which is what `scripts/prepare_folders.py` reads for every task (10gest selects the 10-gesture set from all sessions).
-
-## Run order
-
-0. Convert the raw GRABMyo WFDB records (`.hea` + `.dat`) to `.mat` (key `data_emg`, shape (time, channels)); needs the `convert` extra (`pip install -e ".[convert]"`):
-
-   ```bash
-   python scripts/convert_dat_to_mat.py --source-dir RAW --dest-dir SRC --dry-run
-   python scripts/convert_dat_to_mat.py --source-dir RAW --dest-dir SRC --flatten [--channels 0,1,2] [--force]
-   ```
-
-   Before converting, run `python scripts/inspect_channels.py --source-dir RAW --n-records 20` (JSON on stdout, nothing written: per-channel index, `sig_name`, pooled std, near-zero-variance flags) to pick the 4 unused channels, then pass the 28 kept indices to `--channels`. The `.mat` files are written as float32 (`manifest.json` records `dtype`, `dropped_channels` as index/name pairs and `source_version` from the optional `--source-version`). The base file name is kept; with `--flatten` all files go into `SRC` directly (two records with the same base name are an error), without it the relative folder layout is mirrored (but `prepare_folders.py` needs the flat layout). Channel indices must be unique and within the channel count, all records must have the same channel count, NaNs are reported per record, existing `.mat` files are not overwritten without `--force`, and `SRC/manifest.json` records fs, units, sig_name, channels and the number of records. So the `session<k>`, `participant<k>`, `gesture<k>`, `trial<k>` tokens survive. Assumption: the raw records are named like `session1_participant1_gesture1_trial1` (the naming `scripts/prepare_folders.py` and the CLI expect); if the raw tree names differ, rename the files or adjust before step 1. Files without a `.hea` header are skipped. `--channels` takes 0-based indices; without it all channels of the record are kept (the thesis used 28 of 32, which this script does not select for you). Not run on real GRABMyo files.
-
-1. Create the task folders from the raw dataset (try `--dry-run` first):
-
-   ```bash
-   python scripts/prepare_folders.py --source-dir SRC --dest-dir DATA --task all --dry-run
-   python scripts/prepare_folders.py --source-dir SRC --dest-dir DATA --task all   # add --link to hardlink instead of copy (same volume)
-   ```
-
-   `--link` saves disk but the task folders then share data with `SRC`: treat the files as read-only, and do not re-convert into `SRC` afterwards (the converter, with `--force`, unlinks each file before writing, so the task folders would keep the old data).
-
-2. For each task `T` in `10gest 5gest 17participants 10part 5part`, run the three models:
-
-   ```bash
-   emg-gesture svm         --task T --seeds 1,2,3 --set data_dir=DATA/<task folder>
-   emg-gesture vit-google  --task T --seeds 1,2,3 --set data_dir=DATA/<task folder>
-   emg-gesture vit-scratch --task T --seeds 1,2,3 --set data_dir=DATA/<task folder>
-   ```
-
-   Optional extra baselines and options (added after the thesis; **not run on real data**, no results exist for them):
-
-   - `emg-gesture features --task T`: handcrafted per-channel features (RMS, MAV, WL, ZC, SSC, var) -> StandardScaler -> `lda` | `rf` | `svm` (`features.classifier`, see `configs/features.yaml`).
-   - `--set svm.grid_search=true` (default `false`): GridSearchCV over `svm.grid` (C, kernel, gamma) using the training files only (train-only CV); Kernel `linear` is searched without `gamma` (no redundant candidates). `metrics.json` records `best_params`, `grid`, `best_cv_score` and `cv_is_selection_biased: true`; `cv_scores`/`cv_mean` are omitted for grid runs because the best CV score is selection-biased. The held-out test set is the unbiased estimate (fixed runs record `cv_scores`, `cv_mean`, `cv_is_selection_biased: false`). The PCA size stays fixed.
-   - `--set model.input_repr=spectrogram` (ViT; default `flatten`): STFT spectrogram image of the full window (`time_covered: 1.0`, `truncated: false`; `retained_fraction` is null because information retained is not comparable to the flatten path). The 3 image planes are averages of 3 contiguous channel groups, so channel identity is not preserved; `vit_input` records the effective `nperseg`/`noverlap` and frequency-bin count. Augmentation is applied to the normalised image and confounds flatten-vs-spectrogram comparisons unless disabled. Experimental and untested on real data.
-
-   Resume a crashed ViT run with `emg-gesture vit-google --task T --resume runs/<dir>` (see [Training controls](#training-controls)).
-
-   Other options: `--split grouped|random|session`, `--seed N` (single run; not combined with `--seeds`), `--config-dir`, `--out-dir` (default `runs`), repeatable `--set KEY=VALUE` (dotted keys, e.g. `svm.kernel=rbf`). Scalar grid values such as `--set svm.grid.C=1` are wrapped into a one-element list. The default `--config-dir` is the relative `configs/`, so run from the repository root or pass `--config-dir`.
-
-3. Optional: `03_experiments/mlflow_plotting.ipynb` for plots from tracked runs.
-
-## Cross-session split (closest to the thesis protocol)
-
-The thesis split is cross-session: sessions 1 and 2 train, session 3 tests, the same split for SVM and ViT. Reproduce that split with:
-
-```bash
-emg-gesture svm --task 10gest --split session --set data_dir=DATA/<folder with all three sessions>
-```
-
-**Required folder layout:** one flat folder of `.mat` files from sessions 1, 2 and 3, each file name containing a `session<k>` token (`session1_`, `session2_`, `session3_`, e.g. `session2_participant7_gesture10_trial1.mat`), with train and test sessions both present. The `10gest` and `5gest` / `17participants` folders from `scripts/prepare_folders.py` keep all sessions and so provide this; for `10part` / `5part` only `session3_*` files, so `--split session` on such a folder raises `ValueError` (no files for the train or test sessions). Use the 10gest folder (or assemble one yourself).
-
-File names need a strict `session<k>` token (a whole `_`-separated part such as `session1`; see Configs and tasks); a file without one raises `ValueError`. Config keys `train_sessions` (default `[1, 2]`) and `test_sessions` (default `[3]`) select the sessions; files from other sessions are excluded, and the script asserts that no file is in two splits. `test_size` is ignored. The thesis described no validation set, so for the ViT a validation set is carved out of the TRAIN sessions as a random per-file fraction (`val_size`, stratified when possible, not participant-disjoint); the SVM uses none (it trains on all train-session files, records no `val_split` other than `none`, and ignores `val_sessions`). This random per-file validation split puts sibling repetitions of the same recording in train and validation, so validation accuracy is optimistic and checkpoint selection (best validation accuracy) is weak; for ViT runs a warning is logged and `metrics.json` records `val_split: random_per_file`. Setting `val_sessions` (e.g. `--set val_sessions=[2]`, a proper subset of `train_sessions`) holds out whole sessions for validation instead (`val_split: session_holdout` and `val_sessions` in `metrics.json`; `val_size` is then ignored); it is opt-in, applies to ViT runs only, and is untested on real data. `metrics.json` records `split_mode`, `generalises_to_new_subjects` (false for session), `val_split`, `val_sessions`, `train_sessions` and `test_sessions` (the session lists are null for the other modes). With `--seeds`, `aggregate.json` also records `split_mode`, `generalises_to_new_subjects`, `train_sessions` and `test_sessions`; in session mode the train and test files are fixed, so the std over seeds reflects model initialisation and the validation split only. Participant-label tasks (`10part`, `5part`) are still forced to a random per-file split even with `--split session` (the reason is recorded as `split_forced_reason`), so this mode is only meaningful for `10gest` and `5gest`.
-
-This is the closest match to the thesis protocol but still **not a verified reproduction**: the thesis input pipeline (scalograms, PCA input shape) is not fully specified, and the repo's preprocessing differs (see limitations).
-
-## Tests and lint
-
-```bash
-python -m pytest -q -rs     # or: make test
-python -m ruff check .      # CI; `make lint` checks src tests scripts only
-REQUIRE_TORCH=1 python -m pytest -q -rs -p no:cacheprovider   # or: make test-all (fails if torch is missing)
-```
-
-Ruff is configured in `pyproject.toml` (line length 120; rules E, F, I, W) and excludes `*.ipynb`. CI (`.github/workflows/ci.yml`) runs ruff and pytest on Python 3.10 without torch, plus a **required** job with CPU torch that runs the suite with `REQUIRE_TORCH=1` (torch-dependent tests must run, not skip). `tests/test_e2e_smoke.py` is an end-to-end smoke test that runs each CLI command on synthetic data and checks the artifacts; it does not check accuracy.
-
-## Outputs per run
-
-Each run writes `runs/<task>_<method>_<seed>_<timestamp>/` containing:
-
-- `config.resolved.yaml`: the merged config actually used
-- `metrics.json`: test metrics, `split` / `split_mode` (and why it was forced), `generalises_to_new_subjects` (true only for the grouped split), `val_split` / `val_sessions`, `train_sessions` / `test_sessions` (session mode), stratification, per-split class counts, missing classes; SVM runs record `svm_hyperparameters` (`fixed (no grid search)` or `grid_search`), `svm_config` (fixed runs: the SVM config; grid runs: only `pca_components` and `grid`, the tuned values are in `best_params`) and `svm_uses_full_window`; grid runs also record `best_params`, `grid`, `best_cv_score` and `cv_is_selection_biased: true`; `features` runs record `feature_names`, `classifier` and `classifier_params`; ViT runs record `vit_input` (flatten: window shape, `retained_fraction`, `retained_time_samples`, truncation; spectrogram: `retained_fraction` null, `input_repr`, `time_covered`, `truncated: false`, effective `nperseg` / `noverlap`, `n_frequency_bins`, `channel_grouping`)
-- `confusion.png`, `per_class.csv`
-- ViT runs only: `history.csv` (per-epoch curves, written after every epoch; columns include `epoch_time_s`, `peak_mem_mb` (peak allocated CUDA memory) and `peak_reserved_mb` (peak reserved, use it for OOM headroom); the memory columns are empty on CPU), `last.pth` (resume checkpoint, removed after success unless `train.keep_last_checkpoint: true`) and `best_model.pth` (best validation checkpoint, a `state_dict` reloaded for the single test evaluation with `torch.load(..., weights_only=True)`)
-
-With `--seeds`, an extra `aggregate.json` is written to its own `*-aggregate*` run directory. It holds `task`, `method`, `seeds`, `n_runs`, `per_seed` (seed, run directory, test accuracy, macro-F1), `std_ddof`, `test_accuracy` and `macro_f1` (each `mean` and sample `std`), plus `split_mode`, `generalises_to_new_subjects`, `train_sessions` and `test_sessions` copied from the first run; in session mode it also has a `std_note`.
-
-## Training controls
-
-ViT runs (`vit-google`, `vit-scratch`):
-
-- **Device:** `device: auto|cpu|cuda|cuda:N` (config key, `--set device=cuda:0`). `auto` uses `cuda:0` when available, else the CPU. An explicit `cuda` / `cuda:N` that is unavailable raises an error (no silent CPU fallback). Training is single-device; `DataParallel` is not used. `metrics.json` records `device_name`, `torch_version` and `cuda_version`.
-- **Precision:** `train.precision: auto|fp32|bf16`. `auto` is bf16 autocast on a CUDA GPU with native bf16, else fp32; an explicit `bf16` on the CPU or an unsupported GPU raises an error. Recorded as `precision` in `metrics.json`.
-- **Resume:** `emg-gesture vit-google --task T --resume runs/<dir>` continues a crashed run from its `last.pth` using the run's own `config.resolved.yaml`. The only accepted override is `--set data_dir=<path>` (so a checkpoint works on another PC); `--seed`, `--seeds`, `--split` and any other `--set` are rejected. It refuses a run that already has `metrics.json`, a task mismatch, and a changed file split, precision or `model.revision`. `history.csv` is cut back to the checkpoint epoch. MLflow opens a new run on resume. Resume is bit-exact only on CPU with `num_workers=0`; on GPU or with workers it is statistically equivalent. A resumed `--seeds` run does not write `aggregate.json`.
-- **Early stopping:** `train.early_stopping.patience` (default `null` = off). A value k stops after k epochs without a validation improvement; `metrics.json` records `stopped_early` and `stop_epoch`. It truncates the cosine schedule, so keep it off for thesis-comparison runs.
-- **Hugging Face:** `vit-google` needs `model.revision` set to a full 40-hex commit sha (a branch name or a short sha raises `ValueError`); the config pins one. The first run downloads the model and its image processor (network needed); `HF_HOME` sets the cache directory and `HF_HUB_OFFLINE=1` then works from the cache. `--resume` loads them again, so it needs the same cache or network. The revision is recorded as `model_revision`.
-- **Channels and dtype:** `.mat` files are loaded as float32 (the SVM path preallocates one float32 matrix). `expected_channels` (default 28) is checked on the first file for the SVM and the ViT; a different count errors with "convert with --channels" (`--set expected_channels=null` turns the check off). With 32 channels the decimated ViT window (32 x 5120 = 163840 values) would exceed 150528 and be truncated.
-
-## Reproducibility
-
-- Seed: `seed` in `configs/base.yaml` (default 42), overridden by `--seed`. It seeds `random`, NumPy and torch/CUDA, and the DataLoader generator and worker init.
-- Determinism: `--set deterministic=true` enables `torch.use_deterministic_algorithms(True, warn_only=True)` and `CUBLAS_WORKSPACE_CONFIG`. Best effort only; results can still differ across hardware, torch versions and worker counts. Default is `false`.
-- Report `--seeds 1,2,3,...` and the `aggregate.json` mean and std rather than a single run.
-- The resolved config is saved with every run.
-
-## Results
-
-**Reported in the thesis (cross-session protocol), not reproduced by this repository.** Metric: accuracy only, single run, no seeds, sessions 1+2 train / session 3 test (same split for SVM and ViT); no separate validation set is described. The original notebooks used random per-file splits (and the `emg_gesture` package defaults to a participant-grouped split), so this repository does NOT reproduce the thesis protocol and its numbers will differ. "Pre-trained" = `vit_google`, "scratch" = `vit_train_from_scratch` (removed notebooks, see tag `pre-cleanup`).
-
-Table 5.2, user identification (tasks `5part`, `10part`; removed notebooks, see tag `pre-cleanup`):
-
-| Participants (samples) | SVM | ViT pre-trained | ViT scratch |
-|---|---|---|---|
-| 5 (1785) | 0.4761 | 0.7619 | 0.6078 |
-| 10 (3570) | 0.2619 | 0.6171 | 0.4165 |
-
-Table 5.3, gesture recognition, 43 participants (tasks `5gest`, `10gest`; removed notebooks, see tag `pre-cleanup`):
-
-| Gestures (samples) | SVM | ViT pre-trained | ViT scratch |
-|---|---|---|---|
-| 5 (4515) | 0.6223 | 0.8315 | 0.7583 |
-| 10 (9030) | 0.4672 | 0.6900 | 0.6039 |
-
-Table 5.4, same sample size (3570 samples, 10 classes):
-
-| Task | SVM | ViT pre-trained | ViT scratch |
-|---|---|---|---|
-| Identification, 10 participants (`10part`) | 0.2619 | 0.6171 | 0.4165 |
-| Gesture recognition, 17 participants x 10 gestures (`17participants`) | 0.4039 | 0.6269 | 0.5287 |
-
-Table 5.1, average EER: 0.033 (GRABMyo paper) vs 0.041 (thesis reproduction on the 9030-sample HGR partition).
-
-**Thesis conclusions:** the ViT beat the SVM in all tasks; the pre-trained ViT plateaus after about a dozen epochs and is prone to overfitting; the scratch ViT scales better with more data; identification is harder than gesture recognition and both models fail to generalise well there.
-
-**Thesis limitations / future work:** small subsets, high dimensionality, memory cost; future work lists FFT/wavelet preprocessing, data augmentation, and inference time / real-time use.
-
-Results of this repository's own code: none yet. TODO: re-run with the current code and report mean +- std over seeds here.
-
-## Method and setup (as described in the thesis)
-
-- SVM: PCA(100) + SVC, rbf kernel, GridSearchCV over C in {0.1, 1, 10, 100} and gamma in {scale, auto, 0.01, 0.001, 0.0001}; best C=1, gamma=scale.
-- ViT pre-trained: Google ViT checkpoint (variant not named in the thesis), 50 epochs.
-- ViT from scratch: hidden size 128, 4 heads, 4 layers, 224x224 input, reduced patch count, higher dropout, 500 epochs.
-- Training: AdamW, cross-entropy, 5 warm-up epochs, learning rate 1e-4, batch size 32.
-- Input to the ViT: the thesis describes the EMG as rendered to a 224x224 image by averaging channel amplitudes; the exact transform is not described (unclear). This repository's code does NOT do that (default `flatten`; `spectrogram` differs, see Run order): it flattens the (time, channels) window row-major, pads or truncates it to 3*224*224 values and reshapes it to 3x224x224 (see [Known limitations](#known-limitations)).
-- Software and hardware: PyTorch + MLflow, Python 3.10.12, Ubuntu 22.04; Intel i9-10900X, 2x RTX 3090, 64 GB RAM.
+Both ViTs were trained with AdamW, cross-entropy and a learning rate of 1e-4. The thesis hardware was an Intel i9-10900X with two RTX 3090 cards and 64 GB of RAM.
 
 ## Data
 
-Dataset: GRABMyo, Pradhan, Jiang, He, "Gesture Recognition and Biometrics ElectroMyogram (GRABMyo) Dataset", IEEE Dataport, 2022; also published as Pradhan, He, Jiang (2022), Scientific Data 9, 733. It is not committed to this repository.
+GRABMyo has 43 participants recorded in 3 sessions, with 16 gestures plus rest and 7 repetitions of each per session. Every recording is 5 seconds at 2048 Hz on 32 channels, of which 28 are used. There are 15351 recordings in total.
 
-- 43 participants, 3 sessions; 32 channels (16 forearm + 12 wrist, the other 4 unused), 2048 Hz.
-- 17 classes: 16 dynamic gestures + rest; 7 repetitions per gesture per session.
-- Each sample is 5 s = 10240 samples x 32 channels; 15351 samples in total.
-- Inconsistency in the source: the thesis text also says "20 male and 20 female", which does not sum to 43.
+- Source: https://physionet.org/content/grabmyo/, about 9.4 GB for version 1.1.0. It is not included in this repository.
+- Download without an account: `aws s3 sync --no-sign-request s3://physionet-open/grabmyo/1.1.0/ RAW`
+- Licence: Creative Commons Attribution 4.0 according to the dataset listing. Check the dataset page before redistributing anything.
 
-Obtaining the data and licence:
+## Limits
 
-- The dataset is on PhysioNet: https://physionet.org/content/grabmyo/
-- Licence: Creative Commons Attribution 4.0, per the PhysioNet / AWS Open Data listing. Confirm the exact licence version on the dataset page before redistributing anything.
-- It can be downloaded without an account: `aws s3 sync --no-sign-request s3://physionet-open/grabmyo/ <dir>` (AWS registry: https://registry.opendata.aws/grabmyo/).
-- These facts were taken from web listings and were not verified against the downloaded files.
+- **No new results.** The thesis numbers were not reproduced, and the package has not been fully trained on the real data. So far it has only been used there to pick the channels and to measure batch sizes over two epochs.
+- **Not comparable with the thesis.** Splits, preprocessing, SVM and batch sizes differ, so new numbers will differ too.
+- **Identification tasks cannot separate participants.** `5part` and `10part` always use a random split, so their accuracy can be inflated.
+- **Smaller identification folders.** `scripts/prepare_folders.py` builds `5part` and `10part` from session 3 only, while the thesis used about three times as many files, from all sessions.
+- **The ViT input is a workaround.** Reshaping a signal into an image mixes time and channels. A spectrogram input exists but has not been tried on real data.
+- **The thesis-era dependency set is untested.** Tests run on newer library versions.
+
+Code-level limits are listed in [docs/REFERENCE.md](docs/REFERENCE.md#code-level-limitations). The thesis itself names small subsets, high dimensionality and memory cost as limits.
 
 ## Citation
 
@@ -227,26 +146,3 @@ Recognition at Scale. arXiv:2010.11929.
 ## License
 
 MIT, see [LICENSE](LICENSE).
-
-## Known limitations
-
-These points come from a code review; they are not experimental results.
-
-**Earlier notebook-era numbers (thesis text, slides, earlier READMEs) came from older code with a different pipeline and are NOT comparable with this package. The original thesis notebooks are kept for reference in `legacy/original_notebooks/` (not built or tested); the removed captioning work and the other deleted experiment notebooks are in tag `pre-cleanup`. Re-run everything before quoting a number.** The `features` command, `svm.grid_search` and `model.input_repr: spectrogram` have not been run on real data.
-
-- In `*gest*` mode `'random'` the numbers are within-subject and do not measure generalisation to new users.
-- Results are single runs by default; use `--seeds 1,2,3` (any command) to run several seeds and get an `aggregate.json` (mean and sample std of test accuracy and macro-F1), and report that rather than one test accuracy.
-- ViT input: the default `flatten` input is now anti-aliased and decimated by 2 in time (`model.decimate: 2` in both ViT configs; `scipy.signal.decimate`, zero-phase IIR) before the window is flattened, padded to 3*224*224 = 150528 values and reshaped. For 28 channels and `target_length: 10240` that is 5120 x 28 = 143360 values, so the ViT sees the whole 5 s window like the SVM, at an effective 1024 Hz (content up to about 512 Hz; frequencies above that are lost, and that this is acceptable for GRABMyo surface EMG has not been verified). With 32 channels (143360 -> 163840 values) the window would still be truncated. `metrics.json` `vit_input` records `decimate`, `effective_fs` (from the `fs` config key, reporting only), `input_values`, `time_covered` and `truncated`; `decimate` applies to `flatten` only (the spectrogram ignores it and reports `decimate: 1`). A `target_length` too short for the filter (fewer than 28 samples for factor 2) raises `ValueError`. **`--set model.decimate=1` restores the old behaviour** (only the first `150528 / channels` time samples reach the ViT, with a warning); use it only to reproduce earlier runs. The SVM (`load_flattened`) always sees the full, undecimated window.
-- Test fraction: `test_size` is now 0.2 for every method (`base.yaml`); SVM and `features` runs used 0.33 before, so earlier SVM numbers are not comparable. `--set test_size=0.33` reproduces the old split. Because the first split depends only on `test_size` and the seed, the SVM and both ViT configs get the same test files (participants in grouped mode) for a seed; with few participants a 20 % grouped test set is small, so report the mean and std over seeds.
-- SVM baseline: this package runs a fixed-hyperparameter pipeline (channel standardisation, StandardScaler, PCA, SVC; defaults `kernel: linear`, `C: 1`, `pca_components: 100`, per-task overrides in `configs/`) with no grid search; the thesis SVM (PCA(100) + rbf with GridSearchCV, see above) is therefore not reproduced. `metrics.json` records `svm_hyperparameters: fixed (no grid search)`. Opt-in `svm.grid_search` (train-only CV) exists but has not been run on real data.
-- Split generalisation: only `grouped` keeps participants disjoint (`generalises_to_new_subjects: true` in `metrics.json` / `aggregate.json`). `random` has no group key, so the same participant and session can be in train and test. `session` trains and tests on the same participants (within-subject, cross-session), so it does not measure generalisation to new users. Its validation split is random per file unless the opt-in `val_sessions` is set (see [Cross-session split](#cross-session-split-closest-to-the-thesis-protocol)).
-- ViT "channels" are image planes, not EMG channels (default `flatten`; with `input_repr: spectrogram` each plane is the average of a contiguous channel group instead): the flattened (time, channels) window is reshaped to 3x224x224 and normalised per plane, so the 3 planes mix time and EMG channels arbitrarily.
-- A single grouped split uses few participants for validation/test, so results depend strongly on which participants land there; a class may be missing from a split (a warning is logged and `metrics.json` records `split_missing_classes` and per-split `class_counts`).
-- Participant-label tasks (`10part`, `5part`) are forced to a random per-file split, so train and test contain neighbouring windows of the same sessions; accuracy can be inflated by session adjacency and does not measure generalisation.
-- The random split is stratified by label when every class has at least 2 members (config key `stratify`, top level because `split` is already the mode string); otherwise it falls back with a warning. `metrics.json` records the split mode, why a split was forced to random, and whether stratification was used.
-- Scheduler (`vit_scratch`): the original notebooks counted epochs as optimiser steps (`scheduler.step()` per batch with warmup/max given in epochs). That thesis behaviour is now opt-in (`scheduler.legacy_epoch_units: true`: `warmup_epochs` / `max_epochs` used as step counts, clamped beyond `max_epochs`, so with many batches per epoch most epochs run at the floor LR). The default (`legacy_epoch_units: false`) plans real optimiser steps: warmup `warmup_epochs * steps_per_epoch` and total `epochs * steps_per_epoch` (`max_epochs` is ignored). `metrics.json` records the plan (`mode`, `warmup_steps`, `total_steps`, `steps_per_epoch`).
-- Features/SVM zero-pad recordings shorter than `target_length`, so recording length leaks into the amplitude features (RMS, MAV, var) and the SVM input; ZC and SSC count sign / slope changes with no amplitude threshold, so noise-level jitter around zero is counted.
-- Grid-search `test_accuracy` is a single train/test split with no outer loop (the CV inside is train-only and selection-biased), so it is one noisy estimate; use `--seeds`.
-- Checkpoint selection uses validation accuracy with ties broken by lower validation loss.
-- Determinism: `deterministic: true` (config) turns on `torch.use_deterministic_algorithms(True, warn_only=True)` and `CUBLAS_WORKSPACE_CONFIG`. This is best effort only: ops without deterministic kernels just warn, and results can still differ across hardware, torch versions and worker counts.
-- Protocol difference: the thesis used a cross-session split (sessions 1+2 train, session 3 test; single run, accuracy only). The original notebooks used random per-file splits and the package defaults to participant-grouped, so neither reproduces the thesis numbers; `--split session` is the closest match (see [Cross-session split](#cross-session-split-closest-to-the-thesis-protocol)).
