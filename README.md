@@ -1,5 +1,11 @@
 # vit-thesis: Vision Transformers for gesture recognition from EMG
 
+- **Goal:** Make my MSc thesis code readable and say clearly what its numbers mean.
+- **What I did:** Restructured the code, added tests and traced which data split produced each number.
+- **Result:** The thesis reports 0.69 accuracy for the pre-trained ViT against 0.47 for the SVM on ten gestures, not reproduced here.
+- **Not included:** A full rerun of the thesis experiments.
+- **Finished:** 26 December 2026
+
 My MSc thesis asked whether a Vision Transformer (ViT) can beat a traditional support vector machine (SVM) at reading muscle signals (surface EMG), both for recognising hand gestures and for identifying the person making them. In the thesis experiments the pre-trained ViT scored highest on all five tasks, for example 0.69 against 0.47 accuracy on ten gestures, and a ViT trained from scratch came second. Training and test recordings came from the same people and sessions, so these numbers do not show how well the models work on a new user.
 
 *Vision Transformer for Gesture Recognition from EMG Signals*, MSc Digital Media & Computational Intelligence, Aristotle University of Thessaloniki, 2024.
@@ -146,3 +152,8 @@ Recognition at Scale. arXiv:2010.11929.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Finished
+
+Finished on 26 December 2026. No further work is planned.
+Known limits: see [Limits](#limits).
